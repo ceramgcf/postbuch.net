@@ -19,6 +19,7 @@ Compose-Profile zugeschaltet.
 | `scanner` | Python | eSCL-Webhook zum Netzwerkscanner | `${SCANNER_PORT}` (Profil `scanner`) |
 | `cleaner` | Python | OCR und Bildbereinigung der Scans | keiner (Profil `scanner`) |
 | `caddy` | Caddy | HTTPS-Terminierung mit automatischem Zertifikat | `80`, `443` (Profil `caddy`) |
+| `tunnel` | cloudflared | Optionaler [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare), baut nur ausgehende Verbindungen auf | keiner (Profil `tunnel`) |
 
 Zwei Details daran sind Absicht und keine Nachlässigkeit:
 
@@ -66,7 +67,8 @@ entscheidest oder die Frist abläuft (siehe
 ### Warteschlange und Parallelität
 
 **Serialisiert wird über eine Warteschlange.** Es laufen höchstens
-`pipeline_max_parallel` Pipelines gleichzeitig (Standard 3, einstellbar 1–10),
+`pipeline_max_parallel` Pipelines gleichzeitig (Standard 3, nach einer
+Installation unter Windows 1; einstellbar 1–10),
 alles Weitere wartet in der Reihenfolge des Eingangs. Unabhängig davon
 begrenzt postbuch.net die gleichzeitigen Aufrufe je KI-Dienst und die
 rechenintensiven Schritte (Seiten rendern, Textebene, QR-Erkennung):

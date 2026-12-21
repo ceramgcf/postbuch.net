@@ -71,6 +71,7 @@ import { getActiveAdapter, getActiveAdapterFor, getAdapter } from '../lib/storag
 import { convertDocuments, mergeGroupPdf, buildChunkPdfs, buildPruefblockBuffers, buildPinBlockBuffers } from './abrechnung-paket.js';
 import { appLog } from '../app-log.js';
 import { sperrePerioden } from './perioden-sperre.js';
+import { bewerteBescheideNachEinreichung } from './erstattungsbescheid.js';
 import {
   ladeBreLage, bewerteKombinationen, normalisiereAufgeben, findeKombination, verschiebePruefvormerkungen,
 } from './bre.js';
@@ -711,11 +712,13 @@ export async function confirmAbrechnungsperiode(sessionId) {
   if (await isLegacySession(sessionId)) return legacyConfirm(sessionId);
 
   let summary;
+  let sessionStart;
+  let bestaetigteZiele;
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    const sess = await client.query(`SELECT status, bre_entscheidung FROM _abrechnung_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
+    const sess = await client.query(`SELECT status, bre_entscheidung, created_at FROM _abrechnung_sessions WHERE id = $1 FOR UPDATE`, [sessionId]);
     if (sess.rows.length === 0) throw new Error(`Session ${sessionId} nicht gefunden`);
     if (sess.rows[0].status !== 'pending') {
       throw new Error(`Session ${sessionId} ist nicht mehr offen (Status: ${sess.rows[0].status})`);
@@ -839,7 +842,10 @@ export async function confirmAbrechnungsperiode(sessionId) {
     for (const z of ziel.rows) {
       const periodeCol = z.kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
       const coll = await client.query(
-        `SELECT periode FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND status = 'COLLECTING'`,
+        // Höchste sammelnde Periode – dieselbe Regel wie der Zuordnungs-Trigger
+        // für neue Rechnungen (MAX der COLLECTING-Perioden).
+        `SELECT periode FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND status = 'COLLECTING'
+         ORDER BY periode DESC LIMIT 1`,
         [z.person, z.kostentraeger]
       );
       if (coll.rows.length === 0) continue;
@@ -882,6 +888,8 @@ export async function confirmAbrechnungsperiode(sessionId) {
 
     await client.query('COMMIT');
     summary = { verschobeneRechnungen, verschobenePruefungen, verschobenePins, bre: breErgebnis };
+    sessionStart = sess.rows[0].created_at;
+    bestaetigteZiele = ziel.rows;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -904,6 +912,17 @@ export async function confirmAbrechnungsperiode(sessionId) {
       { entity: 'abrechnungsperiode', entityId: `${b.person}/PKV` });
   }
   appLog('INFO', 'abrechnungsperiode', `Session bestätigt: ${sessionId}`);
+
+  // Bescheide, die vor dieser Bestätigung eingegangen sind, fanden die
+  // Rechnungen noch nicht (Periode sammelte). Eigene Transaktionen nach dem
+  // COMMIT, weil die Bescheidzuordnung vor den Perioden gesperrt wird; ein
+  // Fehler hier macht die Bestätigung nicht ungültig.
+  try {
+    summary.nachbewertung = await bewerteBescheideNachEinreichung({ sessionStart, ziele: bestaetigteZiele });
+  } catch (err) {
+    appLog('WARN', 'abrechnungsperiode', `Session ${sessionId}: Nachbewertung der Bescheide fehlgeschlagen: ${err.message}`);
+    summary.nachbewertung = [];
+  }
   return summary;
 }
 

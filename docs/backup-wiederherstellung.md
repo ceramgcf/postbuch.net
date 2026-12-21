@@ -304,11 +304,13 @@ Oberfläche wartet währenddessen auf die App und leitet anschließend zur
 Anmeldung. Meldet sich die App nach zwei Minuten noch nicht zurück, zeigt der
 Dialog **Erneut prüfen** und **Zur Anmeldung** und lässt sich schließen.
 
-Beim Neustart erkennt postbuch.net den absichtlich leeren Hilfekorpus und baut
-ihn mit dem wiederhergestellten Embedding-Provider automatisch neu auf. Bis der
-Lauf abgeschlossen ist, bleibt die lokale Textsuche der Hilfe verfügbar. Weil
-kein alter Hilfekorpus im Backup steckt, werden dabei alle Hilfeabschnitte neu
-eingebettet; je nach Provider können dafür geringe Nutzungskosten entstehen.
+Läuft beim Einspielen gerade der Aufbau des Hilfekorpus, hält postbuch.net ihn
+vorher an. Beim Neustart erkennt postbuch.net den absichtlich leeren
+Hilfekorpus und baut ihn mit dem wiederhergestellten Embedding-Provider
+automatisch neu auf. Bis der Lauf abgeschlossen ist, bleibt die lokale
+Textsuche der Hilfe verfügbar. Weil kein alter Hilfekorpus im Backup steckt,
+werden dabei alle Hilfeabschnitte neu eingebettet; je nach Provider können
+dafür geringe Nutzungskosten entstehen.
 
 ### Aus einer lokalen Datei
 
@@ -408,7 +410,9 @@ Vor jedem Backup hält postbuch.net in der Datenbank fest, auf welchem System es
 entsteht: welche Dateiablage aktiv ist, ob ein Ablageordner auf dem Rechner
 eingerichtet ist und welche Dienste laufen (lokale KI samt Modell, eingebauter
 Embedding-Dienst, Scanner, HTTPS über DuckDNS). Dieses Profil reist im Backup
-mit, verschlüsselt wie unverschlüsselt.
+mit, verschlüsselt wie unverschlüsselt. Backups aus Versionen vor 3.0 haben es
+noch nicht. Ist darin ein Scanner eingetragen, schaltet postbuch.net den
+Scanner-Dienst nach dem Einspielen trotzdem selbst ein.
 
 Nach jedem Restore – aus der Liste, aus einer lokalen Datei oder beim
 Neuaufsetzen – vergleicht postbuch.net das gesicherte Profil mit dem System,

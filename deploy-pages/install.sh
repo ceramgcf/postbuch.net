@@ -243,15 +243,46 @@ safe_rm_rf() {
 lokalki_env_bereitstellen() { # $1=Verzeichnis mit docker-compose.yml
     local ziel="$1/data/lokalki.env" quelle="${INSTALL_DIR:-/nie}/data/lokalki.env"
     local -a su=(sudo)
-    [[ -e "$ziel" ]] && return 0
-    # data/ gehört nach der ersten Einrichtung oft root (Postgres, Agent).
-    ${OPT_NON_INTERACTIVE:-false} && su=(sudo -n)
-    mkdir -p "$1/data" 2>/dev/null || "${su[@]}" mkdir -p "$1/data" 2>/dev/null || return 0
-    if [[ "$1" != "${INSTALL_DIR:-}" && -f "$quelle" ]]; then
-        cp "$quelle" "$ziel" 2>/dev/null || "${su[@]}" cp "$quelle" "$ziel" 2>/dev/null || true
-    else
-        { : > "$ziel"; } 2>/dev/null || "${su[@]}" install -m 644 /dev/null "$ziel" 2>/dev/null || true
+    if [[ ! -e "$ziel" ]]; then
+        # data/ gehört nach der ersten Einrichtung oft root (Postgres, Agent).
+        ${OPT_NON_INTERACTIVE:-false} && su=(sudo -n)
+        mkdir -p "$1/data" 2>/dev/null || "${su[@]}" mkdir -p "$1/data" 2>/dev/null || return 0
+        if [[ "$1" != "${INSTALL_DIR:-}" && -f "$quelle" ]]; then
+            cp "$quelle" "$ziel" 2>/dev/null || "${su[@]}" cp "$quelle" "$ziel" 2>/dev/null || true
+        else
+            { : > "$ziel"; } 2>/dev/null || "${su[@]}" install -m 644 /dev/null "$ziel" 2>/dev/null || true
+        fi
     fi
+    [[ "$1" == "${INSTALL_DIR:-}" ]] && datenpfade_besitz_angleichen "$1"
+    return 0
+}
+
+# Quellen von Bind-Mounts, die Docker beim Start sonst selbst als root anlegt.
+# Alle Dienste, die hineinschreiben, laufen im Container als root; auf dem Host
+# gehören sie dem Besitzer der Installation, damit er sie ohne sudo lesen,
+# ändern und löschen kann. Bewusst nicht: data/postgres (Postgres-Nutzer des
+# Containers), data/caddy (TLS-Schlüssel) und data/update (eigene Regel beim
+# Einrichten des Agenten). Nur der Eintrag selbst, nie rekursiv; nur als root
+# und nur, wenn er root gehört. Ohne root legt mkdir ohnehin richtig an.
+DATENPFADE_BESITZER=(scan_buffer scanner_test scans_pending migration lokalki.env)
+datenpfade_besitz_angleichen() { # $1=Installationsverzeichnis
+    local d="$1" besitzer name pfad ablage
+    [[ $(id -u) -eq 0 && -d "$d/data" ]] || return 0
+    besitzer=$(stat -c '%u:%g' -- "$d" 2>/dev/null) || return 0
+    [[ "$besitzer" == 0:* ]] && return 0
+    local -a pfade=()
+    for name in "${DATENPFADE_BESITZER[@]}"; do pfade+=("$d/data/$name"); done
+    # Platzhalter der lokalen Ablage, solange kein eigener Ordner gesetzt ist.
+    # Fehlt die Zeile (Ablage OneDrive/Nextcloud), endet grep mit 1; ohne
+    # `|| true` beendete set -e/pipefail hier den ganzen Installer.
+    ablage=$(grep -m1 '^POSTBUCH_ABLAGE_DIR=' "$d/.env" 2>/dev/null | cut -d= -f2- || true)
+    [[ -z "$ablage" ]] && pfade+=("$d/data/ablage")
+    for pfad in "${pfade[@]}"; do
+        [[ -L "$pfad" ]] && continue
+        [[ -e "$pfad" ]] || [[ "$pfad" == *.env ]] || mkdir -p -- "$pfad" 2>/dev/null || continue
+        [[ -e "$pfad" && "$(stat -c %u -- "$pfad" 2>/dev/null)" == 0 ]] || continue
+        chown -h -- "$besitzer" "$pfad" 2>/dev/null || true
+    done
     return 0
 }
 
@@ -283,6 +314,76 @@ upsert_env_value() {
     else
         echo "${key}=${value}" >> "$file"
     fi
+}
+
+# ── Subnetz des Docker-Netzes `tunnel` ──────────────────────────────────────
+# web und cloudflared teilen ein eigenes Netz mit festem Subnetz, das die App
+# als Absender prüft (POSTBUCH_TUNNEL_NETZ). Es wird einmal gewählt und in der
+# .env festgehalten: ein schon vorhandenes eigenes Netz behält sein Subnetz,
+# sonst das erste /28 ab 10.213.47.0, das kein anderes Docker-Netz und keine
+# Route des Rechners berührt. Danach ändert es sich nie mehr.
+ipv4_zahl() { # $1 = a.b.c.d
+    local IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    echo $(( ($1 << 24) + ($2 << 16) + ($3 << 8) + $4 ))
+}
+
+tunnel_netz_belegt() { # stdout: belegte Netze als a.b.c.d/n, je Zeile eins
+    local ids
+    ids=$(docker_runtime network ls -q 2>/dev/null || true)
+    {
+        # shellcheck disable=SC2086
+        [[ -n "$ids" ]] && docker_runtime network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' $ids 2>/dev/null
+        ip -4 route show 2>/dev/null | awk '{print $1}'
+    } | tr ' ' '\n' | sed -E 's#^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)$#\1/32#' \
+      | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' || true
+}
+
+tunnel_netz_waehlen() { # stdout: erstes freies /28
+    local belegt c d start netz basis laenge bs be frei
+    belegt=$(tunnel_netz_belegt)
+    for c in $(seq 47 254); do
+        for d in $(seq 0 16 240); do
+            start=$(ipv4_zahl "10.213.$c.$d")
+            frei=true
+            while read -r netz; do
+                [[ -n "$netz" ]] || continue
+                basis=${netz%/*}; laenge=${netz#*/}
+                (( laenge >= 0 && laenge <= 32 )) || continue
+                bs=$(( $(ipv4_zahl "$basis") & ((0xffffffff << (32 - laenge)) & 0xffffffff) ))
+                be=$(( bs + (1 << (32 - laenge)) ))
+                if (( start < be && bs < start + 16 )); then frei=false; break; fi
+            done <<< "$belegt"
+            if $frei; then echo "10.213.$c.$d/28"; return 0; fi
+        done
+    done
+    return 1
+}
+
+tunnel_netz_sicherstellen() { # Rest = .env-Dateien, die den Wert tragen sollen
+    local datei wert="" projekt netz_id
+    for datei in "$@"; do
+        [[ -f "$datei" ]] || continue
+        wert=$(grep -E '^POSTBUCH_TUNNEL_NETZ=' "$datei" | tail -n1 | cut -d= -f2- | tr -d "\"' " || true)
+        [[ -n "$wert" ]] && break
+    done
+    if [[ -z "$wert" ]]; then
+        projekt=$(basename "$INSTALL_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
+        netz_id=$(docker_runtime network ls -q --filter "label=com.docker.compose.project=$projekt" \
+            --filter "label=com.docker.compose.network=tunnel" 2>/dev/null | head -n1 || true)
+        if [[ -n "$netz_id" ]]; then
+            wert=$(docker_runtime network inspect -f '{{range .IPAM.Config}}{{.Subnet}} {{end}}' "$netz_id" 2>/dev/null | awk '{print $1}' || true)
+        fi
+        [[ "$wert" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$ ]] || wert=$(tunnel_netz_waehlen) || {
+            warn "Kein freies Subnetz für das Tunnel-Netz gefunden; nutze 10.213.47.0/28."
+            wert=10.213.47.0/28
+        }
+    fi
+    for datei in "$@"; do
+        [[ -f "$datei" ]] || continue
+        grep -q "^POSTBUCH_TUNNEL_NETZ=${wert}\$" "$datei" || upsert_env_value "$datei" POSTBUCH_TUNNEL_NETZ "$wert"
+    done
 }
 
 # Ein gefuehrter Lauf ohne erreichbares Terminal (Pipe, abgerissene SSH-Sitzung)
@@ -1421,6 +1522,7 @@ postgres_image_modus() {
 
 compose_recreate() {
     cuda_bestand_absichern || return 1
+    tunnel_netz_sicherstellen "$PWD/.env" "$INSTALL_DIR/.env"
     # Erst die aktiven Dienste bestimmen: Der Umzug stoppt die Code-Container.
     profil_zustand_sichern
     aktive_code_services
@@ -1500,6 +1602,7 @@ compose_up_build() {
 # werden. Reguläre Updates und restart.sh verwenden dagegen --no-deps.
 compose_up_build_all() {
     cuda_bestand_absichern || return 1
+    tunnel_netz_sicherstellen "$PWD/.env" "$INSTALL_DIR/.env"
     wsl_loopback_dienst_einrichten
     profil_zustand_sichern
     aktive_code_services
@@ -2624,11 +2727,11 @@ restore_vorab_erfragen() {
         echo "  Pfad zur Datei (.pgdump.gz), unter Windows z. B. C:\\Users\\…\\postbuch_….pgdump.gz."
         while true; do
             datei=$(prompt "Pfad (leer = später im Browser hochladen)" "")
+            datei=$(pfad_eingabe_bereinigen "$datei")
             [[ -z "$datei" ]] && { RESTORE_BROWSER=true; return 0; }
             if ist_wsl 2>/dev/null && [[ "$datei" =~ ^[A-Za-z]:\\ ]]; then
                 datei=$(wslpath -u "$datei" 2>/dev/null || printf '%s' "$datei")
             fi
-            datei="${datei%\"}"; datei="${datei#\"}"
             [[ -f "$datei" && -r "$datei" ]] && break
             warn "Datei nicht gefunden oder nicht lesbar: $datei"
         done
@@ -2640,6 +2743,18 @@ restore_vorab_erfragen() {
         [[ -z "$RESTORE_PW" ]] && RESTORE_BROWSER=true
     fi
     return 0
+}
+
+# Eingegebenen Pfad bereinigen: Leerraum außen und ein umschließendes Paar
+# Anführungszeichen weg. Der Windows-Explorer („Als Pfad kopieren“) liefert
+# Pfade in "…"; erst danach erkennt die Prüfung auf C:\ den Windows-Pfad.
+pfad_eingabe_bereinigen() {
+    local p="$1"
+    p="${p#"${p%%[![:space:]]*}"}"; p="${p%"${p##*[![:space:]]}"}"
+    if [[ ${#p} -ge 2 && ( ( "${p:0:1}" == '"' && "${p: -1}" == '"' ) || ( "${p:0:1}" == "'" && "${p: -1}" == "'" ) ) ]]; then
+        p="${p:1:${#p}-2}"
+    fi
+    printf '%s' "$p"
 }
 
 # Markierung für den Setup-Restore. Stammt die Sicherung aus einem
@@ -2725,11 +2840,11 @@ restore_im_installer() {
         echo "  Pfad zur Datei (.pgdump.gz), unter Windows z. B. C:\\Users\\…\\postbuch_….pgdump.gz."
         while true; do
             pfad=$(prompt "Pfad (leer = später im Browser hochladen)" "")
+            pfad=$(pfad_eingabe_bereinigen "$pfad")
             [[ -z "$pfad" ]] && return 1
             if ist_wsl 2>/dev/null && [[ "$pfad" =~ ^[A-Za-z]:\\ ]]; then
                 pfad=$(wslpath -u "$pfad" 2>/dev/null || printf '%s' "$pfad")
             fi
-            pfad="${pfad%\"}"; pfad="${pfad#\"}"
             [[ -f "$pfad" && -r "$pfad" ]] && break
             warn "Datei nicht gefunden oder nicht lesbar: $pfad"
         done
@@ -3220,7 +3335,7 @@ Rechner liegen, gib einen Ordner außerhalb von OneDrive an$( [[ -n "$ausweich" 
     fi
     while true; do
         eingabe=$(prompt "Ablageordner" "$vorschlag")
-        eingabe=$(printf '%s' "$eingabe" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        eingabe=$(pfad_eingabe_bereinigen "$eingabe")
         if ! pfad=$(hostconfig_ablage_pfad_lesen "$(printf '%s' "$eingabe" | base64 -w0)"); then
             warn "Ungültiger Pfad. Erlaubt sind absolute Pfade ohne \$ # \" ' \` und ohne versteckte Ordner."
             continue
@@ -4126,6 +4241,18 @@ EOF
 # Erstinstallation: alle Sprachmodell-Aufgaben auf die lokale KI. Wirkt nur
 # gegen eine leere Datenbank; danach gelten die Einstellungen → KI.
 POSTBUCH_KI=$POSTBUCH_KI
+EOF
+    fi
+
+    # Unter Windows teilt sich postbuch.net den Arbeitsspeicher mit dem ganzen PC.
+    # Eine Analyse nach der anderen hält den Bedarf der lokalen KI klein.
+    if ist_wsl 2>/dev/null; then
+        cat >> "$ENV_FILE" <<EOF
+
+# ── Pipeline ───────────────────────────────────────────────────────
+# Erstinstallation unter Windows: ein Dokument gleichzeitig. Wirkt nur gegen
+# eine leere Datenbank; danach gilt Einstellungen → Allgemein → Verarbeitungs-Pipeline.
+PIPELINE_MAX_PARALLEL=1
 EOF
     fi
 

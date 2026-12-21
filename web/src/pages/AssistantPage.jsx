@@ -1049,7 +1049,7 @@ export default function AssistantPage() {
         )}
 
         {/* Eingabe */}
-        <div className={`border-t border-border ${istMobil ? "px-0 pt-2" : "p-3"}`}>
+        <div className={`border-t border-border ${istMobil ? "px-1 pt-2" : "p-3"}`}>
           {!activeId && (
             <div className="flex gap-2">
               <ChatInput

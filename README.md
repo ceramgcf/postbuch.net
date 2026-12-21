@@ -369,7 +369,7 @@ Die ausführliche Dokumentation liegt in [`docs/`](docs/README.md).
 - [KI-Anbieter](docs/ki-provider.md) – Provider, Modellstufen, Embeddings, cloudfreier Betrieb
 - [Backup und Wiederherstellung](docs/backup-wiederherstellung.md) – Datenbank **und** Dokumente sichern, Restore, Notfallwiederherstellung
 - [Sicherheit](docs/sicherheit.md) – Rollenmodell, Netzwerk, Secrets, Meldewege
-- [Zugriff von unterwegs](docs/zugriff-von-unterwegs.md) – per VPN ins Heimnetz: WireGuard über die FRITZ!Box oder Tailscale
+- [Zugriff von unterwegs](docs/zugriff-von-unterwegs.md) – per VPN ins Heimnetz (WireGuard über die FRITZ!Box oder Tailscale) oder als Ausnahme über einen Cloudflare Tunnel
 - [Architektur](docs/architektur.md) – Dienste, Datenfluss, Datenmodell, Schema-Pflege
 - [Betrieb und Troubleshooting](docs/betrieb-troubleshooting.md) – Updates, Neustart, Logs, häufige Fehlerbilder
 - [FAQ](docs/faq.md) – kurze Antworten auf wiederkehrende Fragen

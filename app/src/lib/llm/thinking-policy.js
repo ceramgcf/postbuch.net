@@ -313,6 +313,29 @@ export function openaiEffortAbgelehnt(providerId, model, modus, abgelehnt, text)
   return wert ?? undefined;
 }
 
+// ── Eingebaute lokale KI (llama.cpp, Gemma-Template) ─────────────────────────
+//
+// Gemma kennt nur Denken an oder aus, geschaltet über den Template-Schalter
+// `enable_thinking`; `reasoning_effort` ignoriert das Template. Ohne Denken ist
+// Gemma 4 12B für Dokumente zu schwach (Messung 2026-11, 22 Rezept-Scans:
+// Datum 3 → 13 richtige, Ø 20 s → 94 s; internaldocs/testablaeufe/
+// abrechnung-gemma/ERGEBNISSE-2026-11-24.md). Deshalb denkt die lokale KI bei
+// jedem Aufruf über callModel, unabhängig von Dokumentart und Zweck.
+//
+// Mit Denken gilt die Sampling-Empfehlung von Gemma statt der Server-Vorgabe
+// Temperatur 0: greedy gerät das Denken in Schleifen bis ans Kontextende.
+// `dry_multiplier` bremst Wiederholungen zusätzlich. Notbremse ist das
+// Denkbudget am Server (`--reasoning-budget` in docker-compose.yml): danach
+// fügt llama.cpp einen Abschlusssatz ein und das Modell gibt geordnet aus,
+// statt dass eine Tokengrenze die Antwort abschneidet.
+export const LOKAL_DENK_SAMPLING = Object.freeze({ temperature: 1.0, top_p: 0.95, top_k: 64, dry_multiplier: 0.8 });
+
+/** Body-Felder der lokalen KI; nur Modus 'aus' (Modellliste oben) schaltet das Denken ab. */
+export function lokalDenkFelder(modus) {
+  if (modus === 'aus') return { chat_template_kwargs: { enable_thinking: false } };
+  return { chat_template_kwargs: { enable_thinking: true }, ...LOKAL_DENK_SAMPLING };
+}
+
 /** Nur für Tests: gelernte Extraktionszustände verwerfen. */
 export function _resetExtraktionsZustand() {
   anthropicStufeGemerkt.clear();

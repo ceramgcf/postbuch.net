@@ -317,7 +317,7 @@ stack_json() {
 }
 
 heartbeat() {
-    local schreibbar lan scanner_profil=false embedding_profil=false bis bestaetigung=null
+    local schreibbar lan scanner_profil=false embedding_profil=false tunnel_profil=false bis bestaetigung=null
     schreibbar=$(schreibbar_pruefen)
     [[ "$schreibbar" == "true" ]] || return 0
     lan=$(lan_json)
@@ -329,19 +329,24 @@ heartbeat() {
       && grep -Eq '^COMPOSE_PROFILES=([^,]*,)*embedding(,|$)' "$INSTALL_DIR/.env" 2>/dev/null; then
         embedding_profil=true
     fi
+    if [[ -f "$INSTALL_DIR/.env" ]] \
+      && grep -Eq '^COMPOSE_PROFILES=([^,]*,)*tunnel(,|$)' "$INSTALL_DIR/.env" 2>/dev/null; then
+        tunnel_profil=true
+    fi
     bis=$(web_bestaetigung_bis)
     [[ -n "$bis" ]] && bestaetigung="\"$(date -u -d "@$bis" '+%Y-%m-%dT%H:%M:%SZ')\""
     atomar_schreiben "$AGENT_JSON" <<EOF
 {
   "version": $PROTOKOLL,
-  "agentVersion": "2.11",
-  "capabilities": ["update", "zielversion", "netzwerk", "module", "embedding", "port", "freigabe", "postgres-umzug", "lokalki", "entfernen", "stack", "ablage", "duckdns-schalter"],
+  "agentVersion": "2.12",
+  "capabilities": ["update", "zielversion", "netzwerk", "module", "embedding", "port", "freigabe", "postgres-umzug", "lokalki", "entfernen", "stack", "ablage", "duckdns-schalter", "tunnel"],
   "modus": "$AGENT_MODE",
   "docker": "${DOCKER_ART:-null}",
   "letzterLaufAm": "$(date -u '+%Y-%m-%dT%H:%M:%SZ')",
   "schreibbar": $schreibbar,
   "scannerProfilAktiv": $scanner_profil,
   "embeddingProfilAktiv": $embedding_profil,
+  "tunnelProfilAktiv": $tunnel_profil,
   "lan": $lan,
   "freigaben": { "scanner": "$(bind_lesen SCANNER_BIND)", "web": "$(bind_lesen WEB_BIND)" },
   "webBestaetigungBis": $bestaetigung,
@@ -389,18 +394,23 @@ log() {
 # nichts davon wird je als Shell-Code ausgewertet.
 lies_anforderung() {   # $1 = sichere private Kopie
     A_PROTOKOLL=""; A_TYP="update"; A_NONCE=""; A_ZIEL=""; A_AM=""; A_VON=""; A_SHA=""; A_WERT=""; A_SECRET=""; A_PFAD=""
-    local k v
-    while IFS='=' read -r k v; do
+    local k v zeile
+    # Am ersten „=“ trennen: `IFS='=' read k v` schnitte ein einzelnes „=“ am
+    # Zeilenende ab, und Base64-Werte (Tunnel-Schlüssel, Pfad) enden oft so.
+    while IFS= read -r zeile || [[ -n "$zeile" ]]; do
+        [[ "$zeile" == *=* ]] || continue
+        k="${zeile%%=*}"; v="${zeile#*=}"
         case "$k" in
             protokoll)        [[ "$v" =~ ^[0-9]{1,3}$ ]]                  && A_PROTOKOLL="$v" ;;
-            typ)              [[ "$v" =~ ^(update|netzwerk|module|port|duckdns|freigabe|ablage)$ ]] && A_TYP="$v" ;;
+            typ)              [[ "$v" =~ ^(update|netzwerk|module|port|duckdns|freigabe|ablage|tunnel)$ ]] && A_TYP="$v" ;;
             nonce)            [[ "$v" =~ ^[0-9a-f]{32}$ ]]                && A_NONCE="$v" ;;
             zielVersion)      [[ "$v" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){2}$ ]] && A_ZIEL="$v" ;;
             angefordertAm)    [[ "$v" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && A_AM="$v" ;;
             angefordertVon)   [[ "$v" =~ ^[A-Za-z0-9._-]{1,40}$ ]]        && A_VON="$v" ;;
             erwarteterSha256) [[ "$v" =~ ^[0-9a-f]{64}$ ]]                && A_SHA="$v" ;;
             wert)             [[ "$v" =~ ^[A-Za-z0-9.:/_-]{1,300}$ ]]     && A_WERT="$v" ;;
-            secret)           [[ "$v" =~ ^[A-Za-z0-9._-]{1,512}$ ]]       && A_SECRET="$v" ;;
+            # Tunnel-Startschlüssel: Base64 (+ / =); alle übrigen ohne diese Zeichen.
+            secret)           { [[ "$v" =~ ^[A-Za-z0-9._-]{1,512}$ ]] || [[ "$v" =~ ^[A-Za-z0-9+/=]{40,1024}$ ]]; } && A_SECRET="$v" ;;
             # Ordnerpfad der lokalen Ablage, Base64; geprüft wird er in der Bibliothek.
             pfad)             [[ "$v" =~ ^[A-Za-z0-9+/]{4,1100}={0,2}$ ]] && A_PFAD="$v" ;;
         esac
@@ -410,6 +420,14 @@ lies_anforderung() {   # $1 = sichere private Kopie
         [[ "$A_PROTOKOLL" == "1" && -n "$A_ZIEL" && -n "$A_SHA" ]]
     elif [[ "$A_TYP" == "ablage" ]]; then
         [[ "$A_PROTOKOLL" == "2" && "$A_WERT" == setzen && -n "$A_PFAD" ]]
+    elif [[ "$A_TYP" == "tunnel" ]]; then
+        # Nur `an` trägt einen Schlüssel, und nur in Tunnel-Form.
+        [[ "$A_PROTOKOLL" == "2" ]] || return 1
+        case "$A_WERT" in
+            an) [[ "$A_SECRET" =~ ^[A-Za-z0-9+/=]{40,1024}$ ]] ;;
+            aus|entfernen) [[ -z "$A_SECRET" ]] ;;
+            *) return 1 ;;
+        esac
     else
         [[ "$A_PROTOKOLL" == "2" && -n "$A_WERT" ]]
     fi
@@ -895,6 +913,9 @@ auftrag_bezeichnung() {
         duckdns:*)              echo "HTTPS über DuckDNS wird eingerichtet …" ;;
         freigabe:*)             echo "Erreichbarkeit im Heimnetz wird umgestellt …" ;;
         ablage:*)               echo "Ablageordner wird umgestellt …" ;;
+        tunnel:an)              echo "Zugang von außen wird gestartet …" ;;
+        tunnel:aus)             echo "Zugang von außen wird abgeschaltet …" ;;
+        tunnel:entfernen)       echo "Zugang von außen wird entfernt …" ;;
         netzwerk:*)             echo "Netzwerk der Container wird umgestellt …" ;;
         *)                      echo "Host-Konfiguration wird angewendet." ;;
     esac

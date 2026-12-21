@@ -113,8 +113,8 @@ Seiten werden dann neu berechnet. SW ergibt die kleinsten Dateien und eignet
 sich für reine Textseiten, Farbe für Briefköpfe, Stempel und Fotos. Bei allen
 drei Arten gleicht postbuch.net ungleichmäßiges Licht und Schatten auf dem Blatt
 aus und hebt den Kontrast an. Gibt das Gerät seine Lampe frei, schaltet das
-Taschenlampen-Symbol oben rechts sie ein. Modus und Auslöseart merkt sich postbuch.net für
-dieses Gerät.
+Taschenlampen-Symbol oben rechts sie ein; sie leuchtet nur im Livebild. Modus
+und Auslöseart merkt sich postbuch.net für dieses Gerät.
 
 **Kamera wählen:** Das ![Zahnrad-Symbol](icons/settings.svg) Zahnrad neben
 **Auto** öffnet die Liste der Kameras des Geräts. **Automatisch** nimmt die
@@ -359,7 +359,10 @@ nächste Seite auflegen, und am Ende die Session abschließen. Alle Seiten werde
 zu einem Dokument. Das gewählte Papierformat gilt für die gesamte Session und
 lässt sich nach der ersten Seite nicht mehr ändern. Passiert 60 Sekunden lang
 nichts mehr, wird eine Session automatisch abgeschlossen und die bis dahin
-gescannten Seiten gehen in die Verarbeitungs-Pipeline.
+gescannten Seiten gehen in die Verarbeitungs-Pipeline. Die Minute läuft auch,
+während das Hinweisfeld nach „Abschließen & Verarbeiten“ offen ist. Kommt der
+Abschluss zu spät, meldet postbuch.net, dass die Seiten schon verarbeitet
+werden; der Hinweis wird dann nicht übernommen.
 
 Bei **Einzug** werden alle eingezogenen Blätter zu **einem** Dokument
 zusammengefasst – das eignet sich für ein mehrseitiges Schreiben. Willst du
@@ -509,7 +512,8 @@ die Seiten kommen so an, wie das Gerät sie speichert.
 ## Was danach passiert
 
 Die Verarbeitung läuft in Phasen. Standardmäßig laufen bis zu **drei** Dokumente
-gleichzeitig. Anpassen lässt sich das unter
+gleichzeitig, nach einer Installation unter Windows nur **eines**, damit der
+Arbeitsspeicher des PCs reicht. Anpassen lässt sich das unter
 ![Einstellungen-Symbol](icons/settings.svg)
 `Einstellungen → Allgemein → Verarbeitungs-Pipeline`. Dort stehen auch drei
 Grenzen, die unabhängig von der Dokumentzahl gelten: **KI auf diesem Rechner**
@@ -855,7 +859,8 @@ Modell auch eine Freitext-Korrekturanweisung mit auf den Weg geben, die es
 beachten wird. Sinnvoll, wenn ein schwieriges Dokument beim ersten Versuch
 falsch verstanden wurde. Optional lässt sich dabei die OCR-Textebene entfernen,
 wenn sie schlechter ist als das Bild selbst; postbuch.net schlägt das von sich
-aus vor, wenn es eine fragwürdige Textebene erkennt. Dabei entstehen erneut
+aus vor, wenn es eine fragwürdige Textebene erkennt; reine Scans gehen ohnehin
+immer als Bild an die KI. Dabei entstehen erneut
 ungefähr dieselben KI-Kosten wie beim Import; eine feste Modellstufe spart die
 Voranalyse, nicht aber die Hauptanalyse und das neue Embedding. Die Wahl der
 Modellstufe gibt es nur bei der Einzelwahl

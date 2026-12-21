@@ -179,6 +179,8 @@ Stellschrauben:
    erkennt, die die KI eher in die Irre führt. Bei einer „nur Text"-Stufe ist
    die Option gesperrt – ohne Textebene bliebe dort nichts übrig, was das Modell
    lesen könnte.
+   Reine Scans, deren Text nur aus der unsichtbaren Texterkennung besteht,
+   gehen ohnehin immer als Bild an die KI.
 
 Die Wiederverarbeitung ist **nicht umkehrbar**: Sie ersetzt den Datensatz und
 löscht dabei den gesamten Rückgängig-Verlauf. Der Dialog sagt das auch. Bei
@@ -358,8 +360,8 @@ langer Name wird gekürzt – die Zeile zeigt danach den tatsächlichen Namen.
 postbuch.net liest beim Einlesen jedes Dokuments automatisch bis zu 40 Seiten
 lokal nach QR-Codes ab – ohne KI, rein bildbasiert. Typischer Fund bei
 privatärztlichen Rechnungen: ein **GiroCode** (Überweisungs-QR nach
-EPC-Standard) und ein Link ins **Patientenportal** des Abrechners, beide auf dem
-Deckblatt. Gefundene Codes stehen im Fuß der Metadatenkarte, sobald wenigstens
+EPC-Standard) und ein Link, etwa ins Portal des Abrechners, beide auf dem
+Deckblatt. Links heißen in der Liste neutral **Weblink**. Gefundene Codes stehen im Fuß der Metadatenkarte, sobald wenigstens
 einer vorliegt – je Eintrag Name, Seitenzahl und Inhalt:
 
 - Ist der Inhalt ein `http`/`https`-Link, steht er als anklickbarer Host (öffnet
@@ -373,6 +375,16 @@ einer vorliegt – je Eintrag Name, Seitenzahl und Inhalt:
 >
 > Ein Link aus einem eingescannten Dokument stammt aus einer fremden Quelle. Vor
 > dem Anklicken den angezeigten Host prüfen.
+
+Steht auf einer Rechnung genau ein GiroCode, übernimmt postbuch.net beim
+Einlesen die Überweisungsdaten aus dem Code statt aus dem gedruckten Text: IBAN,
+Kontoinhaber und Verwendungszweck. Der Code ist maschinenlesbar und trägt eine
+Prüfziffer, das ist verlässlicher als die Lesung der KI. Den Rechnungsbetrag
+ergänzt der Code nur, wenn die KI keinen gefunden hat – der Betrag im Code ist
+der Zahlbetrag und kann nach Abschlag oder Gutschrift abweichen. Bei mehreren
+verschiedenen GiroCodes bleibt es bei der Lesung der KI. Dasselbe gilt für
+**QR-Codes erneut suchen**: Die Suche aktualisiert nur die Liste, nicht den
+Rechnungsblock.
 
 Wurde ein Dokument vor Einführung dieser Funktion eingelesen, fehlt die QR-Liste
 zunächst. Nutzer mit Schreibrecht sehen dann den Knopf
@@ -917,8 +929,9 @@ Ist der Bereich dafür zu schmal, etwa neben der PDF-Vorschau oder auf dem
 Smartphone, steht jede Position als eigene Zeile mit Leistung und Betrag oben
 und den übrigen Angaben darunter.
 Unter der Leistung stehen klein die **Weitere Angaben**. Steht bei einer
-Position eine **Begründung** – bei Menschen üblicherweise für einen Faktor über
-2,3 –, wird sie klein darunter eingeblendet.
+Position eine **Begründung** – bei Menschen üblicherweise für einen erhöhten
+Faktor –, wird sie klein darunter als **Begründung erhöhter Faktor**
+eingeblendet. Ohne Begründung entfällt die Zeile.
 Verweist die Rechnung nur auf eine Begründung an anderer Stelle, etwa über eine
 Nummer und eine Legende am Ende, steht hier der volle Text der Legende.
 
@@ -1163,7 +1176,8 @@ Schreiben. Mit **Bearbeiten** kannst du diese Angaben korrigieren. Sobald der
 Bescheid mit Rechnungen oder einer Abrechnungsperiode verbunden ist, ist der
 Kostenträger gesperrt. Eine vorgemerkte oder eingereichte PKV-Prüfung schützt
 auch das für das Vorblatt verwendete Bescheiddatum.
-Die **Matching-Zusammenfassung** protokolliert den automatischen Abgleich.
+Die **Matching-Zusammenfassung** zeigt, wie viele Positionen eine Rechnung
+haben. Sie folgt jeder späteren Zuordnung, ob von Hand oder per Vorschlag.
 
 Wurde ein Bescheid ohne KI [manuell abgelegt](dokumente-importieren.md#manuell-ablegen),
 steht an der Stelle des Blocks der gelbe Hinweis **Fachdaten fehlen**:

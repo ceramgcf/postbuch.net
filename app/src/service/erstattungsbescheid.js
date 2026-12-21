@@ -26,7 +26,7 @@ import { appLog } from '../app-log.js';
 import { sendPushToAllUsers } from '../lib/webpush.js';
 import { toDate, toNumeric } from '../lib/coerce.js';
 import { gleichePersonAb } from '../lib/personen-abgleich.js';
-import { bewertePeriodenNachBescheid, setzeBescheidwirkungZurueck, sperreZuordnungFuerBescheid } from './periodenabschluss.js';
+import { bewertePeriodenNachBescheid, setzeBescheidwirkungZurueck, sperreZuordnungFuerBescheid, sperrePeriodenFuerBescheid } from './periodenabschluss.js';
 import { sperreBescheidzuordnung } from './perioden-sperre.js';
 import { ladeAbrechnungsPatienten } from './mensch-perioden.js';
 
@@ -41,6 +41,12 @@ import { ladeAbrechnungsPatienten } from './mensch-perioden.js';
  * so falsch geformt sein, dass der spätere Kürzungs-/Discord-Schritt erst nach
  * dem Verlust der alten Periodenwirkung scheitert.
  */
+/** Text der Matching-Zusammenfassung, z. B. „2/3 Positionen zugeordnet (1 ohne Rechnung)“. */
+export function matchingZusammenfassung(zugeordnet, gesamt) {
+  const ohne = gesamt - zugeordnet;
+  return `${zugeordnet}/${gesamt} Positionen zugeordnet` + (ohne > 0 ? ` (${ohne} ohne Rechnung)` : '');
+}
+
 export function validateEbData(ebData) {
   if (!ebData || typeof ebData !== 'object' || Array.isArray(ebData)) {
     throw new Error('Erstattungsbescheid-Antwort ist kein JSON-Objekt. Bitte Dokument erneut prüfen.');
@@ -76,11 +82,13 @@ export function validateEbData(ebData) {
  * Matched EB-Einzelpositionen gegen eingereichte Arztrechnungen.
  * Repliziert die n8n-Code-Node "MatchToInvoices".
  *
+ * `protokollieren: false` unterdrückt die Warnungen (Vorschläge beim Lesen).
+ *
  * Liefert nur die Zuordnung Position → Rechnung. Welche Abrechnungsperioden
  * daraus abgeschlossen werden, entscheidet allein `service/periodenabschluss.js`
  * anhand der gespeicherten Zuordnungen.
  */
-export function matchToInvoices(ebData, submittedInvoices, postid) {
+export function matchToInvoices(ebData, submittedInvoices, postid, { protokollieren = true } = {}) {
   const eps = ebData.einzelpositionen || [];
   const matchResults = [];
   const usedInvoices = new Set();
@@ -101,7 +109,7 @@ export function matchToInvoices(ebData, submittedInvoices, postid) {
       inv.behandelte_person === person &&
       Math.abs(toNumeric(inv.gesamtbetrag) - epBetrag) < 0.01
     );
-    if (epBetrag == null) {
+    if (epBetrag == null && protokollieren) {
       console.warn(`[eb] ${postid}: Rechnungsbetrag der Position ${i + 1} unlesbar (${JSON.stringify(ep.rechnungsbetrag)}) — keine Zuordnung möglich`);
       appLog('WARN', 'erstattungsbescheid',
         `${postid}: Rechnungsbetrag Position ${i + 1} unlesbar — Position bleibt unzugeordnet`,
@@ -146,7 +154,7 @@ export function matchToInvoices(ebData, submittedInvoices, postid) {
         fallbackGrund = epBezugsdatum ? 'Kandidaten ohne vollständiges Rechnungsdatum' : 'kein Bezugsdatum';
         matched = candidates.slice().sort((a, b) => a.postid.localeCompare(b.postid))[0];
       }
-      if (fallbackGrund) {
+      if (fallbackGrund && protokollieren) {
         appLog('WARN', 'erstattungsbescheid',
           `${postid}: Position ${i + 1} per Postid-Fallback zugeordnet (gleicher Betrag, ${fallbackGrund}) — bitte stichprobenhaft prüfen`,
           { entity: 'postbuch', entityId: postid });
@@ -340,8 +348,18 @@ export async function processErstattungsbescheid(postid, korrekturAnweisung = ''
       [postid],
     );
 
+    // Offene Positionen mit Treffer in einer Sammelperiode oder einer seither
+    // eingereichten Periode: Die Meldung nennt die Zahl, übernommen wird nur
+    // von Hand in der Bescheidansicht.
+    const { zaehleVorschlaege } = await import('./bescheid-vorschlaege.js');
+    const vorschlagAnzahl = matchResults.some((m) => !m.arz_postid) ? await zaehleVorschlaege(postid) : 0;
+    const vorschlagHinweis = vorschlagAnzahl > 0
+      ? `${vorschlagAnzahl} ${vorschlagAnzahl === 1 ? 'Rechnungsvorschlag' : 'Rechnungsvorschläge'} zum Prüfen`
+      : '';
+
     // ─── 8. Discord-Nachricht ───
-    const discordMsg = buildDiscordMessage(postid, ebData, matchResults, periodenBewertung);
+    let discordMsg = buildDiscordMessage(postid, ebData, matchResults, periodenBewertung);
+    if (vorschlagHinweis) discordMsg = `${discordMsg}\n${vorschlagHinweis}`;
     await discord.sendMessage(discordMsg, settings).catch((err) => {
       appLog('WARN', 'erstattungsbescheid',
         `Discord-Nachricht für ${postid} fehlgeschlagen: ${err.message}`,
@@ -351,7 +369,8 @@ export async function processErstattungsbescheid(postid, korrekturAnweisung = ''
     // Push-Benachrichtigung (fire-and-forget) — Kategorie: neues Dokument
     sendPushToAllUsers({
       title: '✅ Erstattungsbescheid verarbeitet',
-      body: `${postid} · ${ebData.kostentraeger || ''}: ${ebData.erstattungsbetrag ? ebData.erstattungsbetrag + '€' : ''}`,
+      body: `${postid} · ${ebData.kostentraeger || ''}: ${ebData.erstattungsbetrag ? ebData.erstattungsbetrag + '€' : ''}`
+        + (vorschlagHinweis ? ` · ${vorschlagHinweis}` : ''),
       tag: `eb-${postid}`,
       url: (settings?.app_host || '').replace(/\/$/, '') + `/postbuch/${postid}` || `/postbuch/${postid}`,
       requireInteraction: false,
@@ -427,10 +446,8 @@ async function ordneBescheidZu(client, {
   const matchResults = matchToInvoices(ebData, invoicesResult.rows, postid);
 
   const matchedCount = matchResults.filter(m => m.arz_postid).length;
-  const unmatchedCount = matchResults.length - matchedCount;
 
-  const matchingSummary = `${matchedCount}/${matchResults.length} Positionen zugeordnet` +
-    (unmatchedCount > 0 ? ` (${unmatchedCount} ohne Rechnung)` : '');
+  const matchingSummary = matchingZusammenfassung(matchedCount, matchResults.length);
 
   appLog('INFO', 'erstattungsbescheid', `Matching: ${matchingSummary}`, { entity: 'postbuch', entityId: postid });
 
@@ -721,6 +738,131 @@ async function assertAepExists(db, arzPostid, arzSubid) {
 }
 
 /**
+ * Kern der Positionszuordnung auf dem Client des Aufrufers: prüft die Rechnung
+ * (Patientengruppe, Person, Ersetzung, PKV-Prüfungsschutz), setzt `arz_postid`
+ * an der Position und lässt die Kind-Kürzungen folgen. Der Aufrufer hält die
+ * Transaktion, hat die Bescheidzuordnung gesperrt und bewertet die Perioden
+ * danach selbst neu.
+ */
+export async function setzeEbpZuordnungImClient(client, ebPostid, ebSubid, arzPostid, restoreKuerzungenArzSubid = null) {
+  const epRes = await client.query(
+    `SELECT ep.arz_postid, ep.behandelte_person, e.ist_tier
+       FROM postbuch.erstattungsbescheid_einzelposition ep
+       JOIN postbuch.erstattungsbescheid e ON e.postid = ep.postid
+      WHERE ep.postid = $1 AND ep.subid = $2 FOR UPDATE OF ep`,
+    [ebPostid, ebSubid]
+  );
+  if (epRes.rows.length === 0) throw httpError('Erstattungsbescheid-Position nicht gefunden', 404);
+  const { arz_postid: prevArzPostid, behandelte_person: person, ist_tier: istTier } = epRes.rows[0];
+  if (prevArzPostid === arzPostid) {
+    return { unveraendert: true, prevArzPostid, prevKuerzungenArzSubid: [], abgeschlosseneHinweis: '' };
+  }
+
+  // Eine Vormerkung übernimmt den Personen- und Rechnungsbezug der Kürzung.
+  // Erst die Kürzungen sperren, dann ihre bestehenden Vormerkungen prüfen.
+  await client.query(
+    `SELECT kuerzung_id FROM postbuch.erstattungsbescheid_kuerzung
+      WHERE postid = $1 AND eb_subid = $2 ORDER BY kuerzung_id FOR UPDATE`,
+    [ebPostid, ebSubid],
+  );
+  const pruefungen = await client.query(
+    `SELECT 1 FROM postbuch.beihilfe_kuerzung_pkv_pruefung WHERE eb_postid = $1 AND eb_subid = $2 LIMIT 1`,
+    [ebPostid, ebSubid],
+  );
+  if (pruefungen.rowCount) throw httpError('Die Rechnungszuordnung ist durch eine vorgemerkte oder eingereichte PKV-Prüfung geschützt.', 409);
+
+  if (arzPostid != null) {
+    const arzRes = await client.query(
+      `SELECT EXISTS (
+                SELECT 1 FROM postbuch.postbuch WHERE postid = $1
+              ) AS dokument_existiert,
+              EXISTS (
+                SELECT 1 FROM postbuch.arztrechnung WHERE postid = $1
+              ) AS ist_arztrechnung,
+              (SELECT lebensbereich = 'tier' FROM postbuch.postbuch WHERE postid = $1) AS ist_tier,
+              (SELECT behandelte_person FROM postbuch.arztrechnung WHERE postid = $1) AS behandelte_person,
+              (SELECT von_postid FROM postbuch.dokument_beziehung
+                WHERE zu_postid = $1 AND art = 'ersetzt') AS ersetzt_durch`,
+      [arzPostid]
+    );
+    if (!arzRes.rows[0].dokument_existiert) throw httpError(`Dokument ${arzPostid} nicht gefunden`, 404);
+    if (!arzRes.rows[0].ist_arztrechnung) {
+      throw httpError(`${arzPostid} ist keine Arztrechnung`, 400);
+    }
+    if (Boolean(arzRes.rows[0].ist_tier) !== istTier) {
+      throw httpError('Rechnung und Bescheid müssen derselben Patientengruppe angehören.', 409);
+    }
+    if (person && arzRes.rows[0].behandelte_person && person !== arzRes.rows[0].behandelte_person) {
+      throw httpError('Die behandelte Person der Rechnung passt nicht zur Bescheidposition.', 409);
+    }
+    if (arzRes.rows[0].ersetzt_durch) {
+      throw httpError(`${arzPostid} ist durch ${arzRes.rows[0].ersetzt_durch} ersetzt – bitte die Korrekturrechnung zuordnen.`, 409);
+    }
+  }
+
+  // Zuordnung zu abgeschlossenen Perioden bleibt bewusst erlaubt (etwa eine
+  // Nachzahlung, auch nach abgewähltem Kostenträger), wird aber vermerkt.
+  let abgeschlosseneHinweis = '';
+  if (arzPostid != null) {
+    const abgeschlossen = await client.query(
+      `SELECT ab.kostentraeger, ab.periode
+         FROM postbuch.arztrechnung a
+         JOIN postbuch.abrechnungsperiode_buch ab
+           ON ab.person = a.behandelte_person
+          AND ((ab.kostentraeger = 'PKV' AND ab.periode = a.abrechnungsperiode_pkv)
+            OR (ab.kostentraeger = 'Beihilfe' AND ab.periode = a.abrechnungsperiode_beihilfe))
+        WHERE a.postid = $1 AND ab.status = 'COMPLETED'
+        ORDER BY ab.kostentraeger`,
+      [arzPostid]
+    );
+    if (abgeschlossen.rowCount) {
+      abgeschlosseneHinweis = ` (abgeschlossene Periode: ${abgeschlossen.rows
+        .map((r) => `${r.kostentraeger} ${r.periode}`).join(', ')})`;
+    }
+  }
+
+  await client.query(
+    `UPDATE postbuch.erstattungsbescheid_einzelposition
+        SET arz_postid = $3::text,
+            ohne_rechnungsbezug_bestaetigt_am = CASE WHEN $3::text IS NOT NULL THEN NULL ELSE ohne_rechnungsbezug_bestaetigt_am END,
+            ohne_rechnungsbezug_bestaetigt_von = CASE WHEN $3::text IS NOT NULL THEN NULL ELSE ohne_rechnungsbezug_bestaetigt_von END
+      WHERE postid = $1 AND subid = $2`,
+    [ebPostid, ebSubid, arzPostid]
+  );
+
+  // Bisherige Positionsbezüge der Kind-Kürzungen sichern, BEVOR sie zurückgesetzt werden –
+  // wird dem Aufrufer zurückgegeben, damit ein Undo sie gezielt wiederherstellen kann.
+  const kRes = await client.query(
+    `SELECT kuerzung_id, arz_subid FROM postbuch.erstattungsbescheid_kuerzung
+      WHERE postid = $1 AND eb_subid = $2`,
+    [ebPostid, ebSubid]
+  );
+  const prevKuerzungenArzSubid = kRes.rows.map(r => ({ kuerzung_id: r.kuerzung_id, arz_subid: r.arz_subid }));
+
+  if (Array.isArray(restoreKuerzungenArzSubid) && restoreKuerzungenArzSubid.length > 0) {
+    // Undo-Pfad: arz_subid pro Kürzung gezielt wiederherstellen statt pauschal zu nullen
+    for (const { kuerzung_id, arz_subid } of restoreKuerzungenArzSubid) {
+      await client.query(
+        `UPDATE postbuch.erstattungsbescheid_kuerzung
+            SET arz_postid = $3::text, arz_subid = $4
+          WHERE postid = $1 AND kuerzung_id = $2 AND eb_subid = $5`,
+        [ebPostid, kuerzung_id, arzPostid, arz_subid, ebSubid]
+      );
+    }
+  } else {
+    // Kind-Kürzungen konsistent halten (arz_postid folgt, Positions-Link zurücksetzen)
+    await client.query(
+      `UPDATE postbuch.erstattungsbescheid_kuerzung
+          SET arz_postid = $3::text, arz_subid = NULL
+        WHERE postid = $1 AND eb_subid = $2`,
+      [ebPostid, ebSubid, arzPostid]
+    );
+  }
+
+  return { unveraendert: false, prevArzPostid, prevKuerzungenArzSubid, abgeschlosseneHinweis };
+}
+
+/**
  * Setzt oder löst die Zuordnung einer Erstattungsbescheid-Position (EBP) zu einer
  * (ganzen) Arztrechnung. `arzPostid = null` löst die Zuordnung.
  * Konsistenz: Die Kind-Kürzungen dieser EBP folgen der neuen Rechnung (arz_postid)
@@ -739,119 +881,11 @@ export async function setEbpZuordnung(ebPostid, ebSubid, arzPostid, restoreKuerz
     // Kostenträgers könnte sonst dieselbe Rechnung gleichzeitig belegen.
     await sperreZuordnungFuerBescheid(client, ebPostid);
 
-    const epRes = await client.query(
-      `SELECT ep.arz_postid, ep.behandelte_person, e.ist_tier
-         FROM postbuch.erstattungsbescheid_einzelposition ep
-         JOIN postbuch.erstattungsbescheid e ON e.postid = ep.postid
-        WHERE ep.postid = $1 AND ep.subid = $2 FOR UPDATE OF ep`,
-      [ebPostid, ebSubid]
-    );
-    if (epRes.rows.length === 0) throw httpError('Erstattungsbescheid-Position nicht gefunden', 404);
-    const { arz_postid: prevArzPostid, behandelte_person: person, ist_tier: istTier } = epRes.rows[0];
-    if (prevArzPostid === arzPostid) {
+    const kern = await setzeEbpZuordnungImClient(client, ebPostid, ebSubid, arzPostid, restoreKuerzungenArzSubid);
+    const { prevArzPostid, prevKuerzungenArzSubid, abgeschlosseneHinweis } = kern;
+    if (kern.unveraendert) {
       await client.query('COMMIT');
       return { arz_postid: arzPostid, prev_arz_postid: prevArzPostid, prev_kuerzungen_arz_subid: [], perioden_bewertung: null };
-    }
-
-    // Eine Vormerkung übernimmt den Personen- und Rechnungsbezug der Kürzung.
-    // Erst die Kürzungen sperren, dann ihre bestehenden Vormerkungen prüfen.
-    await client.query(
-      `SELECT kuerzung_id FROM postbuch.erstattungsbescheid_kuerzung
-        WHERE postid = $1 AND eb_subid = $2 ORDER BY kuerzung_id FOR UPDATE`,
-      [ebPostid, ebSubid],
-    );
-    const pruefungen = await client.query(
-      `SELECT 1 FROM postbuch.beihilfe_kuerzung_pkv_pruefung WHERE eb_postid = $1 AND eb_subid = $2 LIMIT 1`,
-      [ebPostid, ebSubid],
-    );
-    if (pruefungen.rowCount) throw httpError('Die Rechnungszuordnung ist durch eine vorgemerkte oder eingereichte PKV-Prüfung geschützt.', 409);
-
-    if (arzPostid != null) {
-      const arzRes = await client.query(
-        `SELECT EXISTS (
-                  SELECT 1 FROM postbuch.postbuch WHERE postid = $1
-                ) AS dokument_existiert,
-                EXISTS (
-                  SELECT 1 FROM postbuch.arztrechnung WHERE postid = $1
-                ) AS ist_arztrechnung,
-                (SELECT lebensbereich = 'tier' FROM postbuch.postbuch WHERE postid = $1) AS ist_tier,
-                (SELECT behandelte_person FROM postbuch.arztrechnung WHERE postid = $1) AS behandelte_person,
-                (SELECT von_postid FROM postbuch.dokument_beziehung
-                  WHERE zu_postid = $1 AND art = 'ersetzt') AS ersetzt_durch`,
-        [arzPostid]
-      );
-      if (!arzRes.rows[0].dokument_existiert) throw httpError(`Dokument ${arzPostid} nicht gefunden`, 404);
-      if (!arzRes.rows[0].ist_arztrechnung) {
-        throw httpError(`${arzPostid} ist keine Arztrechnung`, 400);
-      }
-      if (Boolean(arzRes.rows[0].ist_tier) !== istTier) {
-        throw httpError('Rechnung und Bescheid müssen derselben Patientengruppe angehören.', 409);
-      }
-      if (person && arzRes.rows[0].behandelte_person && person !== arzRes.rows[0].behandelte_person) {
-        throw httpError('Die behandelte Person der Rechnung passt nicht zur Bescheidposition.', 409);
-      }
-      if (arzRes.rows[0].ersetzt_durch) {
-        throw httpError(`${arzPostid} ist durch ${arzRes.rows[0].ersetzt_durch} ersetzt – bitte die Korrekturrechnung zuordnen.`, 409);
-      }
-    }
-
-    // Zuordnung zu abgeschlossenen Perioden bleibt bewusst erlaubt (etwa eine
-    // Nachzahlung, auch nach abgewähltem Kostenträger), wird aber vermerkt.
-    let abgeschlosseneHinweis = '';
-    if (arzPostid != null) {
-      const abgeschlossen = await client.query(
-        `SELECT ab.kostentraeger, ab.periode
-           FROM postbuch.arztrechnung a
-           JOIN postbuch.abrechnungsperiode_buch ab
-             ON ab.person = a.behandelte_person
-            AND ((ab.kostentraeger = 'PKV' AND ab.periode = a.abrechnungsperiode_pkv)
-              OR (ab.kostentraeger = 'Beihilfe' AND ab.periode = a.abrechnungsperiode_beihilfe))
-          WHERE a.postid = $1 AND ab.status = 'COMPLETED'
-          ORDER BY ab.kostentraeger`,
-        [arzPostid]
-      );
-      if (abgeschlossen.rowCount) {
-        abgeschlosseneHinweis = ` (abgeschlossene Periode: ${abgeschlossen.rows
-          .map((r) => `${r.kostentraeger} ${r.periode}`).join(', ')})`;
-      }
-    }
-
-    await client.query(
-      `UPDATE postbuch.erstattungsbescheid_einzelposition
-          SET arz_postid = $3::text,
-              ohne_rechnungsbezug_bestaetigt_am = CASE WHEN $3::text IS NOT NULL THEN NULL ELSE ohne_rechnungsbezug_bestaetigt_am END,
-              ohne_rechnungsbezug_bestaetigt_von = CASE WHEN $3::text IS NOT NULL THEN NULL ELSE ohne_rechnungsbezug_bestaetigt_von END
-        WHERE postid = $1 AND subid = $2`,
-      [ebPostid, ebSubid, arzPostid]
-    );
-
-    // Bisherige Positionsbezüge der Kind-Kürzungen sichern, BEVOR sie zurückgesetzt werden –
-    // wird dem Aufrufer zurückgegeben, damit ein Undo sie gezielt wiederherstellen kann.
-    const kRes = await client.query(
-      `SELECT kuerzung_id, arz_subid FROM postbuch.erstattungsbescheid_kuerzung
-        WHERE postid = $1 AND eb_subid = $2`,
-      [ebPostid, ebSubid]
-    );
-    const prevKuerzungenArzSubid = kRes.rows.map(r => ({ kuerzung_id: r.kuerzung_id, arz_subid: r.arz_subid }));
-
-    if (Array.isArray(restoreKuerzungenArzSubid) && restoreKuerzungenArzSubid.length > 0) {
-      // Undo-Pfad: arz_subid pro Kürzung gezielt wiederherstellen statt pauschal zu nullen
-      for (const { kuerzung_id, arz_subid } of restoreKuerzungenArzSubid) {
-        await client.query(
-          `UPDATE postbuch.erstattungsbescheid_kuerzung
-              SET arz_postid = $3::text, arz_subid = $4
-            WHERE postid = $1 AND kuerzung_id = $2 AND eb_subid = $5`,
-          [ebPostid, kuerzung_id, arzPostid, arz_subid, ebSubid]
-        );
-      }
-    } else {
-      // Kind-Kürzungen konsistent halten (arz_postid folgt, Positions-Link zurücksetzen)
-      await client.query(
-        `UPDATE postbuch.erstattungsbescheid_kuerzung
-            SET arz_postid = $3::text, arz_subid = NULL
-          WHERE postid = $1 AND eb_subid = $2`,
-        [ebPostid, ebSubid, arzPostid]
-      );
     }
 
     // Zuordnung geändert → betroffene Abrechnungsperioden im selben Zug neu
@@ -876,6 +910,149 @@ export async function setEbpZuordnung(ebPostid, ebSubid, arzPostid, restoreKuerz
   } finally {
     client.release();
   }
+}
+
+/**
+ * Nach dem Bestätigen einer Abrechnung: Bescheide, die schon vorher eingegangen
+ * sind, fanden die Rechnungen nicht, weil ihre Periode noch sammelte. Jetzt
+ * sind sie eingereicht; offene Positionen werden gegen genau diese Rechnungen
+ * gematcht und die Perioden neu bewertet. Automatisch ist das vertretbar, weil
+ * die Rechnungen nachweislich im eingereichten Paket standen.
+ *
+ * Berücksichtigt nur Bescheide des Kostenträgers, deren Bescheiddatum nicht
+ * vor dem Start der Abrechnung liegt. Bescheide, deren Positionen schon
+ * während der offenen Abrechnung von Hand auf diese Rechnungen gesetzt wurden,
+ * werden ebenfalls neu bewertet. Eine Transaktion je Bescheid; ein Fehler
+ * betrifft nur diesen Bescheid und wird protokolliert.
+ *
+ * @param {object} args
+ * @param {Date|string} args.sessionStart Start der Abrechnung
+ * @param {Array<{person, kostentraeger, snapshot_postids}>} args.ziele bestätigte Ziele
+ * @returns {Promise<Array<{eb_postid, zugeordnet, abgeschlossen, fehler?}>>}
+ */
+export async function bewerteBescheideNachEinreichung({ sessionStart, ziele }) {
+  const ergebnis = [];
+  const jeKt = new Map();
+  for (const z of ziele) {
+    if (!['PKV', 'Beihilfe'].includes(z.kostentraeger)) continue;
+    const eintrag = jeKt.get(z.kostentraeger) ?? { personen: new Set(), postids: new Set() };
+    eintrag.personen.add(z.person);
+    for (const postid of z.snapshot_postids || []) eintrag.postids.add(postid);
+    jeKt.set(z.kostentraeger, eintrag);
+  }
+
+  for (const [kostentraeger, { personen, postids }] of jeKt) {
+    if (postids.size === 0) continue;
+    const personenListe = [...personen];
+    const postidListe = [...postids];
+    // Nur Vorauswahl ohne Sperre; maßgeblich ist die erneute Prüfung je Bescheid.
+    const kandidaten = await pool.query(
+      `SELECT DISTINCT e.postid
+         FROM postbuch.erstattungsbescheid e
+         JOIN postbuch.erstattungsbescheid_einzelposition ep ON ep.postid = e.postid
+        WHERE e.kostentraeger = $1
+          AND ((ep.arz_postid IS NULL AND ep.ohne_rechnungsbezug_bestaetigt_am IS NULL
+                AND ep.behandelte_person = ANY($2::text[])
+                AND e.bescheiddatum >= ($4::timestamptz AT TIME ZONE 'Europe/Berlin')::date)
+               OR ep.arz_postid = ANY($3::text[]))
+        ORDER BY e.postid`,
+      [kostentraeger, personenListe, postidListe, sessionStart],
+    );
+
+    for (const { postid: ebPostid } of kandidaten.rows) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        // Dieselbe Reihenfolge wie die manuelle Zuordnung: Dokumentzeile,
+        // Bescheidzuordnung, dann alle Perioden in einem Aufruf.
+        await client.query('SELECT postid FROM postbuch.postbuch WHERE postid = $1 FOR NO KEY UPDATE', [ebPostid]);
+        const ebKt = await sperreZuordnungFuerBescheid(client, ebPostid);
+        if (ebKt !== kostentraeger) {
+          await client.query('ROLLBACK');
+          continue;
+        }
+        await sperrePeriodenFuerBescheid(client, ebPostid, kostentraeger, personenListe);
+
+        const kopf = await client.query(
+          `SELECT bescheiddatum >= ($2::timestamptz AT TIME ZONE 'Europe/Berlin')::date AS nach_start
+             FROM postbuch.erstattungsbescheid WHERE postid = $1`,
+          [ebPostid, sessionStart],
+        );
+        const offen = kopf.rows[0]?.nach_start
+          ? await client.query(
+            `SELECT ep.subid, ep.behandelte_person, ep.rechnungsbetrag, ep.bezugsdatum
+               FROM postbuch.erstattungsbescheid_einzelposition ep
+              WHERE ep.postid = $1 AND ep.arz_postid IS NULL
+                AND ep.ohne_rechnungsbezug_bestaetigt_am IS NULL
+                AND ep.behandelte_person = ANY($2::text[])
+                AND NOT EXISTS (SELECT 1 FROM postbuch.beihilfe_kuerzung_pkv_pruefung p
+                                 WHERE p.eb_postid = ep.postid AND p.eb_subid = ep.subid)
+              ORDER BY ep.subid
+              FOR UPDATE OF ep`,
+            [ebPostid, personenListe],
+          )
+          : { rows: [] };
+
+        // Kandidaten: Rechnungen aus dem Paket, die jetzt eingereicht sind und
+        // auf keinem Bescheid dieses Kostenträgers stehen.
+        const spalte = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
+        const rechnungen = offen.rows.length === 0 ? { rows: [] } : await client.query(
+          `SELECT a.postid, a.gesamtbetrag, a.behandelte_person, a.rechnungsdatum
+             FROM postbuch.arztrechnung a
+             JOIN postbuch.abrechnungsperiode_buch ab
+               ON ab.person = a.behandelte_person AND ab.kostentraeger = $2
+              AND ab.periode = a.${spalte} AND ab.status = 'SUBMITTED'
+            WHERE a.postid = ANY($1::text[])
+              AND NOT EXISTS (
+                SELECT 1 FROM postbuch.erstattungsbescheid_einzelposition x
+                  JOIN postbuch.erstattungsbescheid xe ON xe.postid = x.postid
+                 WHERE x.arz_postid = a.postid AND xe.kostentraeger = $2)
+              AND NOT EXISTS (
+                SELECT 1 FROM postbuch.dokument_beziehung b
+                 WHERE b.zu_postid = a.postid AND b.art = 'ersetzt')
+            ORDER BY a.postid`,
+          [postidListe, kostentraeger],
+        );
+
+        let zugeordnet = 0;
+        if (rechnungen.rows.length > 0) {
+          const positionen = offen.rows;
+          const treffer = matchToInvoices({
+            einzelpositionen: positionen.map((ep) => ({
+              behandeltePerson: ep.behandelte_person,
+              bezugsdatum: ep.bezugsdatum,
+              rechnungsbetrag: ep.rechnungsbetrag,
+            })),
+          }, rechnungen.rows, ebPostid);
+          // matchToInvoices zählt Positionen ab 1 durch; zurück auf die echte subid.
+          for (let i = 0; i < treffer.length; i++) {
+            if (!treffer[i].arz_postid) continue;
+            const kern = await setzeEbpZuordnungImClient(client, ebPostid, positionen[i].subid, treffer[i].arz_postid);
+            if (!kern.unveraendert) zugeordnet++;
+          }
+        }
+
+        const bewertung = await bewertePeriodenNachBescheid(ebPostid, { grund: 'nach-einreichung', db: client });
+        await client.query('COMMIT');
+        const abgeschlossen = bewertung.abgeschlossen?.length ?? 0;
+        if (zugeordnet > 0 || abgeschlossen > 0) {
+          appLog('INFO', 'erstattungsbescheid',
+            `${ebPostid}: nach Bestätigung der Abrechnung ${zugeordnet} Position(en) zugeordnet, ${abgeschlossen} Periode(n) abgeschlossen`,
+            { entity: 'postbuch', entityId: ebPostid });
+        }
+        ergebnis.push({ eb_postid: ebPostid, zugeordnet, abgeschlossen });
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        appLog('WARN', 'erstattungsbescheid',
+          `${ebPostid}: Nachbewertung nach Bestätigung der Abrechnung fehlgeschlagen: ${err.message}`,
+          { entity: 'postbuch', entityId: ebPostid });
+        ergebnis.push({ eb_postid: ebPostid, zugeordnet: 0, abgeschlossen: 0, fehler: err.message });
+      } finally {
+        client.release();
+      }
+    }
+  }
+  return ergebnis;
 }
 
 /**

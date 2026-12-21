@@ -91,9 +91,14 @@ export function DokumentViewer({ postid, hasPdf }) {
     return () => ro.disconnect();
   }, []);
   const breite = flaeche.w;
-  // Im Querformat ganze Seite in die Höhe einpassen statt seitenbreit
-  // (sonst wäre der untere Teil nur per Zoom erreichbar).
-  const seitenMass = flaeche.w > flaeche.h ? { height: flaeche.h } : { width: flaeche.w };
+  // Ganze Seite einpassen (Breite UND Höhe): die engere Dimension bestimmt die Größe.
+  // Bis die Seitenmaße bekannt sind, gilt die Fläche als Näherung.
+  const [seitenAspekt, setSeitenAspekt] = useState(null);
+  const seitenMass = (() => {
+    const flaechenAspekt = flaeche.w / (flaeche.h || 1);
+    const aspekt = seitenAspekt ?? (flaeche.w > flaeche.h ? Infinity : 0);
+    return aspekt > flaechenAspekt ? { width: flaeche.w } : { height: flaeche.h };
+  })();
   const contentRef = useRef(null);
   const pinchRef = useRef(null);
   const swipeRef = useRef(null);
@@ -445,6 +450,7 @@ export function DokumentViewer({ postid, hasPdf }) {
               <Page
                 pageNumber={pageNumber}
                 {...seitenMass}
+                onLoadSuccess={(p) => setSeitenAspekt(p.originalWidth / p.originalHeight)}
                 loading={null}
               />
             </Document>

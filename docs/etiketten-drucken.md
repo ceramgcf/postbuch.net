@@ -172,6 +172,11 @@ trägt die übrigen unter ![Einstellungen-Symbol](icons/settings.svg)
 eine Adresse je Zeile, so wie sie im QR-Code vor `/postbuch/` bzw. `/mappe/` steht, also mit
 Port, falls einer dabei ist.
 
+Der QR-Code trägt die Adresse, unter der du beim Drucken angemeldet bist. Mit
+dem [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) druckst du am besten unter der
+Adresse für unterwegs: Sie funktioniert zu Hause wie unterwegs. Ältere
+Etiketten bleiben lesbar, wenn ihre Adresse hier eingetragen ist.
+
 Mit **Adresse nicht prüfen** zählt nur noch der hintere Teil
 `…/postbuch/P000123` bzw. `…/mappe/S000123`; dann öffnen auch Etiketten mit
 unbekannter Adresse oder von einer anderen Instanz das Dokument mit derselben

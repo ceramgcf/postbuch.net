@@ -38,7 +38,9 @@ dem Web-Container ausgeliefert und kommt vom eigenen Server – es wird nichts
 nachgeladen, kein Internetzugang nötig. Querverweise zwischen den Kapiteln, die
 Sprungmarken und das [Stichwortverzeichnis](stichwortverzeichnis.md)
 funktionieren dort genauso wie in der Textfassung; lange Kapitel bekommen auf
-breiten Bildschirmen rechts ein Inhaltsverzeichnis.
+breiten Bildschirmen rechts ein Inhaltsverzeichnis. Oben führt **Zurück zu …**
+auf die Seite, von der aus du die Hilfe geöffnet hast, auch nach dem Blättern
+durch mehrere Kapitel.
 
 ### Undo/Redo
 
@@ -91,6 +93,10 @@ Lösung verlinken:
 - **Offene Eingänge**: Anzahl der angenommenen PDFs, die noch kein Dokument sind, je Gruppe – auch Scans, deren Upload wiederholt wird oder gescheitert ist
   (Handlung nötig, Duplikatverdacht, Wartet, In Verarbeitung) mit Sprung in den
   [Eingang](dokumente-importieren.md#der-eingang-offene-dokumente)
+- **Rechnungsvorschläge prüfen**: Erstattungsbescheide, für deren offene
+  Positionen passende Rechnungen gefunden wurden, mit Sprung zum Bescheid; nur
+  für admin und Personen mit Vollzugriff
+  ([Vorschläge für offene Positionen](abrechnung-pkv-beihilfe.md#vorschläge-für-offene-positionen))
 
 Darunter die Kennzahlen-Kacheln: **Dokumente gesamt**, **Unbezahlte Rechnungen**
 (mit Summe und nächster Fälligkeit), **Kürzungen gesamt** (nur bei versicherten

@@ -601,6 +601,15 @@ export default function KameraScan({
     return () => { laeuft = false; };
   }, [offen, phase, kamera, scannerBereit]);
 
+  // Die Kamera läuft außerhalb des Livebilds weiter, die Lampe nicht: Sie
+  // brennt nur im Livebild und geht bei der Rückkehr wieder an, wenn sie
+  // vorher eingeschaltet war (`lampeAn` ist der Wunsch des Nutzers).
+  useEffect(() => {
+    if (!kamera?.hatLampe) return;
+    const soll = phase === 'kamera' && lampeAn;
+    if (kamera.lampeAn !== soll) kamera.lampe(soll).catch(() => {});
+  }, [kamera, phase, lampeAn]);
+
   // Antippen der Live-Ansicht bricht eine laufende Automatik ab.
   const liveAngetippt = () => {
     if (qrRef.current) { qrAbbrechen(); return; }

@@ -138,6 +138,16 @@ der Einreichung fallen, dass jemand sie weggeräumt hat. Wer sie wirklich aus de
 Periode nehmen will, **setzt das Feld AP auf leer** – solange die Periode
 `SAMMELT` ist, geht das jederzeit.
 
+**Rechnung erneut einreichen.** Ist eine Rechnung beim Kostenträger nicht
+angekommen, steht sie in einer `EINGEREICHT`-Periode, ohne dass ein Bescheid sie
+je abrechnet. Neben ihrem Feld AP liegt dann
+![Rückgängig-Symbol](icons/undo-2.svg) **Erneut einreichen**: Die Rechnung
+wandert in die aktuelle Sammelperiode und geht mit der nächsten Abrechnung noch
+einmal hinaus. Bleibt die alte Periode danach ganz leer, entfernt postbuch.net
+sie. Gesperrt ist der Schritt, solange die Rechnung auf einem Erstattungsbescheid
+steht (zuerst dort die Zuordnung lösen), eine PKV-Prüfung zu ihr mit eingereicht
+wurde oder für die Periode gerade eine Abrechnung läuft.
+
 ### 3. Bezahlen
 
 Solange `bezahlt am` leer ist, steht die Rechnung unter
@@ -395,13 +405,59 @@ Dokumente:
 Tiere werden strikt getrennt: Ein Tier-Bescheid wird nie gegen menschliche
 Rechnungen gematcht und umgekehrt; Beihilfe gibt es für Tiere nicht.
 
-Die Zuordnungsquote steht danach am Bescheid („7/8 Positionen zugeordnet").
+Die Zuordnungsquote steht danach am Bescheid („7/8 Positionen zugeordnet") und
+zählt spätere Zuordnungen mit.
 Bleibt eine Position übrig, ordnest du sie auf der Detailseite der Rechnung
 unter ![Hinzufügen-Symbol](icons/plus.svg) **Erstattungen → Erstattung
 zuordnen** von Hand zu – oder löst eine falsche Zuordnung wieder. Das geht auch
 andersherum, vom Bescheid aus, und lässt sich mit SymLink-Kürzeln abkürzen;
 Schritt für Schritt beschreibt das
 [Die Dokumentansicht](dokumentansicht.md#erstattungen-von-hand-verknüpfen).
+
+### Vorschläge für offene Positionen
+
+Bleibt eine Position ohne Rechnung, sucht postbuch.net beim Öffnen des Bescheids
+noch einmal nach einem Treffer – mit denselben Regeln wie beim Zuordnen, aber
+nur als **Vorschlag**, der nie von selbst übernommen wird. Zuerst unter den
+inzwischen eingereichten Rechnungen, dann unter denen, die noch in einer
+`SAMMELT`-Periode liegen. Das hilft in zwei Fällen:
+
+- Die Rechnung wurde **nach dem Bescheid** eingereicht.
+- Die Rechnung wurde **außerhalb von postbuch.net** eingereicht, etwa direkt in
+  der App des Kostenträgers, und liegt noch in der Sammelperiode.
+
+Die Position zeigt dann eine gelbe Zeile mit dem Vorschlag und den Knöpfen
+**Übernehmen** und **Ablehnen**. Beide wirken sofort und lassen sich über die
+Verlaufsleiste rückgängig machen. Für mehrere Positionen auf einmal steht über
+den Positionen ein Hinweis mit **Vorschläge prüfen**: Im Dialog wählst du je
+Vorschlag **Übernehmen**, **Ablehnen** oder **Offen lassen** und bestätigst mit
+**Anwenden**. Ist eine Position inzwischen anders zugeordnet, etwa aus einem
+zweiten Fenster heraus, übernimmt postbuch.net nichts und bittet darum, die
+Seite neu zu laden.
+
+Eine übernommene Rechnung aus einer Sammelperiode gilt als außerhalb
+eingereicht: Sie wandert in eine neue `EINGEREICHT`-Periode, die der Bescheid
+gleich abschließt, und geht nicht mit der nächsten Abrechnung ein zweites Mal
+hinaus. Die Übernahme lässt sich rückgängig machen, solange diese neue Periode
+unverändert ist. Die Meldung nach dem Auswerten nennt die Zahl der Vorschläge,
+und solange Vorschläge offen sind, erinnert die Karte **Rechnungsvorschläge
+prüfen** auf dem Dashboard daran.
+
+Eine abgelehnte Rechnung schlägt postbuch.net dieser Position nicht mehr vor.
+Sind für einen Bescheid keine Vorschläge mehr offen, verschwindet er von der
+Dashboard-Karte. Die Position zeigt den abgelehnten Vorschlag weiter dezent an;
+**Wieder vorschlagen** hebt die Ablehnung auf.
+
+Ordnest du einer Position von Hand eine Rechnung zu, die noch in einer
+Sammelperiode liegt, weist ein blauer Hinweis darauf hin und bietet dieselbe
+Übernahme für diese eine Rechnung an.
+
+Liegt die Rechnung in einer Periode, für die eine Abrechnung **noch nicht
+bestätigt** ist, gibt es keine Übernahme, sondern genau diesen Hinweis; einen
+Vorschlag kannst du trotzdem ablehnen. Bestätigst du die Abrechnung, sucht postbuch.net bei den Bescheiden, die seit ihrem Start
+eingegangen sind, automatisch die passenden Rechnungen aus dem eingereichten
+Paket und schließt die Perioden ab – teilweise abgerechnete wie gewohnt mit einer
+Restperiode.
 
 ### Restperioden – wenn ein Bescheid nur einen Teil abrechnet
 
@@ -436,6 +492,9 @@ Bescheid. Du kannst sie aber auch:
   [Abrechnungs-Assistenten](#4-periode-einreichen--der-abrechnungs-assistent)
   neu einreichen – etwa weil du davon ausgehst, dass ein Beleg übersehen wurde
   –,
+- **einzelne Rechnung erneut einreichen**: auf der Detailseite der Rechnung mit
+  [Erneut einreichen](#2-rechnung-einer-periode-zuordnen); die leere
+  Restperiode verschwindet danach,
 - **zusammenlegen**: nach dem Zurückstufen mit einer anderen `SAMMELT`-Periode
   ![Zusammenführen-Symbol](icons/combine.svg) **zusammenführen**,
 - **aufgeben**: nach dem Zurückstufen
@@ -679,6 +738,8 @@ und Beträge.
 | ----------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | ![Einreichen-Symbol](icons/send.svg) **Einreichen**                     | springt direkt in den [Abrechnungs-Assistenten](#4-periode-einreichen--der-abrechnungs-assistent), um eine SAMMELT-Periode einzureichen |
 | ![Zurück-Symbol](icons/rotate-ccw.svg) **Zurückstufen**                 | `EINGEREICHT` → `SAMMELT`, falls du doch nicht eingereicht oder die Einreichung zurückgezogen hast |
+| ![Abschließen-Symbol](icons/check-check.svg) **Abschließen**            | `EINGEREICHT` → `ABGESCHLOSSEN` ohne Bescheid, nur für Perioden ohne Rechnungen (etwa nur mit angehefteten Dokumenten); Anzeige „Manuell abgeschlossen“ |
+| ![Zurück-Symbol](icons/rotate-ccw.svg) **Wieder öffnen**                | manuell abgeschlossene Periode zurück auf `EINGEREICHT`               |
 | ![Überspringen-Symbol](icons/skip-forward.svg) **Verzichten (AUSGELASSEN)** | Periode wird nicht eingereicht; eine neue Sammelperiode entsteht      |
 | ![Wiederholen-Symbol](icons/rotate-ccw.svg) **Verzicht aufheben**       | `AUSGELASSEN` → `SAMMELT`                                              |
 | ![Löschen-Symbol](icons/trash-2.svg) **Höchste Sammelperiode löschen**  | Rechnungen wandern in die nächstniedrigere offene Sammelperiode       |

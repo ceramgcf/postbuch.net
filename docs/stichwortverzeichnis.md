@@ -51,6 +51,7 @@ ausführlichste Behandlung.
 - **Auto-Auslöser (Kamerascan)** – [Mit der Kamera in postbuch.net](dokumente-importieren.md#mit-der-kamera-in-postbuchnet)
 - **Automatisch folgen (nach dem Import zum Dokument)** – [Automatisch folgen](dokumente-importieren.md#automatisch-folgen)
 - **Ausgehende Verbindungen** – [Ausgehende Verbindungen](sicherheit.md#ausgehende-verbindungen)
+- **Außerhalb eingereicht** – [Vorschläge für offene Positionen](abrechnung-pkv-beihilfe.md#vorschläge-für-offene-positionen)
 
 ## B
 
@@ -91,6 +92,7 @@ ausführlichste Behandlung.
 - **Callback-URL (OneDrive)** – [OneDrive-OAuth: die Sonderfälle](installation.md#onedrive-oauth-die-sonderfälle) · [Localhost-Tunnel](installation.md#localhost-tunnel-von-einem-anderen-rechner)
 - **Chat** → siehe *Assistent*
 - **Cloudfrei-Check** – [Cloudfrei-Check](ki-provider.md#cloudfrei-check)
+- **Cloudflare Tunnel / Cloudflare Access** – [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) · [Voraussetzungen](zugriff-von-unterwegs.md#voraussetzungen) · [Was du wissen solltest](zugriff-von-unterwegs.md#was-du-wissen-solltest)
 - **Compose-Profile (`COMPOSE_PROFILES`)** – [Optionale Profile](installation.md#optionale-profile) · [Die Dienste](architektur.md#die-dienste)
 - **Compose-Anpassungen (`docker-compose.override.yml`)** – [Eigene Compose-Anpassungen](betrieb-troubleshooting.md#eigene-compose-anpassungen)
 
@@ -127,6 +129,7 @@ ausführlichste Behandlung.
 
 ## E
 
+- **Einmal-Code per E-Mail (Zugang von außen)** – [Wer darf hinein?](zugriff-von-unterwegs.md#wer-darf-hinein) · [Wenn etwas nicht klappt](zugriff-von-unterwegs.md#wenn-etwas-nicht-klappt)
 - **Eingebauter Embedding-Dienst** – [Der eingebaute Embedding-Dienst](ki-provider.md#der-eingebaute-embedding-dienst) · [Der KI-Schritt baut sich auf](installation.md#der-ki-schritt-baut-sich-auf) · [Optionale Profile](installation.md#optionale-profile) · [Häufige Fehlerbilder](betrieb-troubleshooting.md#häufige-fehlerbilder) · [Die Dienste](architektur.md#die-dienste)
 - **Embedding-Profil (ein-/ausschalten)** – [Der eingebaute Embedding-Dienst](ki-provider.md#der-eingebaute-embedding-dienst) · [Optionale Profile](installation.md#optionale-profile)
 - **EmbeddingGemma 2** – [Modelle des eingebauten Dienstes](ki-provider.md#modelle-des-eingebauten-dienstes)
@@ -159,6 +162,7 @@ ausführlichste Behandlung.
 - **Excel-Export (Handwerker, Gesundheitskosten)** – [Excel-Export](analyse.md#excel-export)
 - **Excel-Export (Kürzungen)** – [Kürzungen ansehen](abrechnung-pkv-beihilfe.md#kürzungen-ansehen)
 - **Export** – [Export und Import](export-import.md) · [Wo Export startet](export-import.md#wo-export-startet)
+- **Erneut einreichen (einzelne Rechnung)** – [Rechnung erneut einreichen](abrechnung-pkv-beihilfe.md#2-rechnung-einer-periode-zuordnen) · [Restperioden](abrechnung-pkv-beihilfe.md#restperioden--wenn-ein-bescheid-nur-einen-teil-abrechnet)
 
 ## F
 
@@ -186,6 +190,7 @@ ausführlichste Behandlung.
 ## G
 
 - **Ganzes Bild (Kamerascan, Fotoimport)** – [Mit der Kamera in postbuch.net](dokumente-importieren.md#mit-der-kamera-in-postbuchnet) · [Fotos importieren](dokumente-importieren.md#fotos-importieren)
+- **Geburtsdatum (Menschen, Prüfung von Rechnungsdaten)** – [Rollen und Zugänge](sicherheit.md#rollen-und-zugänge)
 - **Gemeinsam (Ordner)** – [Ablagestruktur wählen](storage-backends.md#ablagestruktur-wählen)
 - **Galerie (Fotos im Kamerascan)** – [Fotos importieren](dokumente-importieren.md#fotos-importieren)
 - **Gemma 4 12B (lokales Modell)** – [Lokales Modell](ki-provider.md#lokales-modell)
@@ -258,6 +263,7 @@ ausführlichste Behandlung.
 - **localhost (OneDrive-Callback)** – [Localhost-Tunnel von einem anderen Rechner](installation.md#localhost-tunnel-von-einem-anderen-rechner)
 - **Lokale KI (eingebaut, Dienst `llm`)** – [Eingebaute lokale KI](ki-provider.md#eingebaute-lokale-ki) · [Ein- und ausschalten im Stack](betrieb-troubleshooting.md#der-stack)
 - **Lokale KI, Mindestausstattung (Arbeitsspeicher je Grafikkarte, 5 GB frei)** – [Eingebaute lokale KI](ki-provider.md#eingebaute-lokale-ki) · [Voraussetzungen](voraussetzungen.md)
+- **Lokale KI, Nachdenken vor der Antwort (Dauer je Dokument)** – [Eingebaute lokale KI](ki-provider.md#eingebaute-lokale-ki)
 - **Lokale KI, Arbeitsspeicher im Betrieb und Leerlauf** – [Wie viel Arbeitsspeicher die lokale KI belegt](ki-provider.md#wie-viel-arbeitsspeicher-die-lokale-ki-belegt)
 - **Lokale KI unter Windows, WSL-Speicher (`.wslconfig`, `memory`)** – [Lokale KI unter Windows](ki-provider.md#lokale-ki-unter-windows) · [Installation](installation.md#speicher-für-die-lokale-ki-unter-windows)
 - **Lokales Modell (Empfehlung)** – [Lokales Modell](ki-provider.md#lokales-modell) · [Vorlagen](ki-provider.md#provider)
@@ -281,6 +287,7 @@ ausführlichste Behandlung.
 - **Modellempfehlungen** – [Empfehlungen](ki-provider.md#empfehlungen) · [Embeddings](ki-provider.md#embeddings)
 - **Modellwahl** (zwei Aufgabentypen / jede Aufgabe einzeln) – [Modellwahl](ki-provider.md#modellwahl) · [Zwei Aufgabentypen](ki-provider.md#zwei-aufgabentypen)
 - **Modellstufen** – [Modellstufen](ki-provider.md#modellstufen) · [Empfehlungen](ki-provider.md#empfehlungen)
+- **Manuell abgeschlossen (Periode ohne Rechnungen)** – [Perioden von Hand korrigieren](abrechnung-pkv-beihilfe.md#perioden-von-hand-korrigieren)
 
 ## N
 
@@ -290,6 +297,7 @@ ausführlichste Behandlung.
 - **Nachzügler (Dateiablage-Umzug)** – [Umzug zwischen den Dateiablagen](storage-backends.md#umzug-zwischen-den-dateiablagen)
 - **Neuinstallation auf vorhandener Ablage (Ordner auf diesem Rechner)** – [Komplett lokal](installation.md#komplett-lokal) · [Ablageordner bleibt erhalten](installation.md#der-installer-liegt-lokal-im-installationsverzeichnis)
 - **Neustart (angenommene Dokumente bleiben erhalten)** – [Ausfälle und Neustarts](architektur.md#ausfälle-und-neustarts) · [Was danach passiert](dokumente-importieren.md#was-danach-passiert)
+- **Netzwerkprofil (Windows, privat/öffentlich)** – [Zugriff aus dem Heimnetz unter Windows](installation.md#zugriff-aus-dem-heimnetz-unter-windows)
 - **Nextcloud** → siehe *WebDAV*
 - **„Niemals aussondern" (Urkundenflag)** – [Niemals aussondern: der Urkundenflag](akten-und-organisation.md#niemals-aussondern-der-urkundenflag)
 - **Notschalter (zweiter Faktor des Admins)** – [Notschalter für den Administrator](sicherheit.md#notschalter-für-den-administrator)
@@ -317,8 +325,8 @@ ausführlichste Behandlung.
 
 - **Papierkorb (`<postbuch.net-Wurzelverzeichnis>/_trash`)** – [Der eigene Papierkorb von postbuch.net](storage-backends.md#der-postbuchnet-papierkorb) · [Dokument löschen](dokumentansicht.md#löschen) · [Kein Ersatz für ein Backup](backup-wiederherstellung.md#warum-die-cloud-allein-kein-backup-ist)
 - **Parallelität (KI auf diesem Rechner, KI-Dienste im Internet, Bildverarbeitung)** – [Warteschlange und Parallelität](architektur.md#warteschlange-und-parallelität) · [Was danach passiert](dokumente-importieren.md#was-danach-passiert)
-- **Passkeys** – [Grenzen](sicherheit.md#grenzen--was-postbuchnet-nicht-leistet)
-- **Patientenportal (Link im QR-Code)** – [Erkannte QR-Codes](dokumentansicht.md#erkannte-qr-codes)
+- **Passkeys** – [Grenzen](sicherheit.md#grenzen--was-postbuchnet-nicht-leistet) · [Zugang von außen: Anmeldung nur per Einmal-Code](zugriff-von-unterwegs.md#was-du-wissen-solltest)
+- **Patientenportal** → siehe *Weblink*
 - **Pfadprüfung (Dateiablage-Fehler)** – [Ziel liegt außerhalb des Dateiablage-Ordners](betrieb-troubleshooting.md#häufige-fehlerbilder)
 - **PDF-Betrachter** – [Der PDF-Betrachter](dokumentansicht.md#der-pdf-betrachter) · [Auf dem Handy](mobil-und-pwa.md#bedienung-im-pdf-betrachter)
 - **PDF-Cache (`post_files`, 100 Dokumente)** – [Datenmodell in Stichworten](architektur.md#datenmodell-in-stichworten)
@@ -334,6 +342,7 @@ ausführlichste Behandlung.
 - **PKV** – [Grundbegriffe](abrechnung-pkv-beihilfe.md#grundbegriffe) · [Das Problem](abrechnung-pkv-beihilfe.md#das-problem)
 - **PKV-Prüfvormerkung** – [Beihilfe-Kürzung zur PKV-Prüfung vormerken](abrechnung-pkv-beihilfe.md#beihilfe-kürzung-zur-pkv-prüfung-vormerken)
 - **Port-Bindung (`WEB_BIND`, `SCANNER_BIND`)** – [Optionale Profile](installation.md#optionale-profile) · [Oberfläche nur über HTTPS](sicherheit.md#oberfläche-nur-über-https) · [Scanner-Dienst](sicherheit.md#scanner-dienst)
+- **Portfreigabe (nicht vorgesehen)** – [Zugriff von unterwegs](zugriff-von-unterwegs.md) · [Was von außen erreichbar ist](sicherheit.md#was-von-außen-erreichbar-ist) · [FAQ](faq.md)
 - **Ports (3420, 80, 443) ändern, `--web-port`, `-WebPort`** – [Ports ändern](installation.md#ports-ändern) · [Unter Windows](installation.md#unter-windows)
 - **Programme und Features (Windows: Ändern, Deinstallieren, postbuch.net Server, Größe)** – [Unter Windows](installation.md#unter-windows) · [App-Eintrag des Browsers](mobil-und-pwa.md#windows)
 - **PostgreSQL 18 (Datenbank-Umzug)** – [Datenbank-Umzug auf PostgreSQL 18](betrieb-troubleshooting.md#datenbank-umzug-auf-postgresql-18)
@@ -367,6 +376,7 @@ ausführlichste Behandlung.
 - **Rollback (ältere Version)** – [Zurück auf eine ältere Version](betrieb-troubleshooting.md#zurück-auf-eine-ältere-version)
 - **Rückbau (Dateiablage-Umzug abbrechen)** – [Umzug zwischen den Dateiablagen](storage-backends.md#umzug-zwischen-den-dateiablagen)
 - **Rollen** – [Rollen und Zugänge](sicherheit.md#rollen-und-zugänge) · [Wer darf was (MCP)](mcp.md#wer-darf-was)
+- **Rechnungsvorschlag (Erstattungsbescheid)** – [Vorschläge für offene Positionen](abrechnung-pkv-beihilfe.md#vorschläge-für-offene-positionen), ablehnen, [Dashboard-Karte](oberflaeche.md#dashboard)
 
 ## S
 
@@ -376,6 +386,7 @@ ausführlichste Behandlung.
 - **Scan-Dienst läuft nicht (Fehlermeldung beim Scannen)** – [Scannen über „Importieren“](dokumente-importieren.md#weg-4-scannen-über-importieren)
 - **Scannen per Handyfoto** – [Scannen per Foto vom Smartphone](dokumente-importieren.md#weg-2-scannen-per-foto-vom-smartphone) · [Mit der Kamera in postbuch.net](dokumente-importieren.md#mit-der-kamera-in-postbuchnet) · [Mit der Cloud-App](dokumente-importieren.md#mit-der-scan-funktion-der-cloud-app)
 - **Scan fortsetzen / für später behalten** → siehe *Offener Scan*
+- **Scans als Bild an die KI (OCR-Textebene)** – [Fähigkeiten](ki-provider.md#fähigkeiten)
 - **Scanner** – [Scannen über „Importieren“](dokumente-importieren.md#weg-4-scannen-über-importieren) · [Scanner speichert direkt in die Cloud (Weg 6)](dokumente-importieren.md#weg-6-scanner-speichert-direkt-in-die-cloud) · [Optionale Hardware](voraussetzungen.md#optionale-hardware) · [Die Dienste](architektur.md#die-dienste)
 - **Scanner-Token** – [Scan-Webhook im eigenen Netz](dokumente-importieren.md#weg-5-scan-webhook-im-eigenen-netz) · [Scanner-Dienst](sicherheit.md#scanner-dienst)
 - **Scannerprofil (ein-/ausschalten)** – [Im Stack](betrieb-troubleshooting.md#der-stack) · [Scannen über „Importieren“](dokumente-importieren.md#weg-4-scannen-über-importieren) · [Scanner im Assistenten](installation.md#scanner-im-assistenten)
@@ -410,6 +421,7 @@ ausführlichste Behandlung.
 ## T
 
 - **Tailscale** – [Tailscale](zugriff-von-unterwegs.md#weg-2-tailscale)
+- **Tunnel (Cloudflare)** → siehe *Zugang von außen*
 - **TOTP** → siehe *Zwei-Faktor-Anmeldung*
 - **Teilen (PDF an eine App übergeben)** – [Bedienung im PDF-Betrachter](mobil-und-pwa.md#bedienung-im-pdf-betrachter) · [Periode einreichen – der Abrechnungs-Assistent](abrechnung-pkv-beihilfe.md#4-periode-einreichen--der-abrechnungs-assistent)
 - **Teilen (Foto an postbuch.net übergeben)** – [Fotos importieren](dokumente-importieren.md#fotos-importieren)
@@ -430,9 +442,10 @@ ausführlichste Behandlung.
 - **Umzug auf eine andere Instanz** – [Dokumente umziehen](export-import.md#anwendungsfall-dokumente-in-eine-andere-instanz-umziehen)
 - **Übereinstimmung (Trefferwert der Suche)** – [Reihenfolge und Trefferwerte](suche-und-assistent.md#reihenfolge-und-trefferwerte)
 - **Überzahlung** – [Teilzahlung](dokumentansicht.md#teilzahlung) · [Nach einer Ersetzung](dokumentansicht.md#sonderfall-korrekturrechnung)
+- **Überweisungsdaten aus dem GiroCode** – [Erkannte QR-Codes](dokumentansicht.md#erkannte-qr-codes)
 - **Undo / Redo** – [Undo/Redo](oberflaeche.md#undoredo)
 - **Ungespeicherte Änderungen (Einstellungen)** – [Ungespeicherte Änderungen](oberflaeche.md#ungespeicherte-änderungen)
-- **Unterwegs (Zugriff per VPN)** – [Zugriff von unterwegs](zugriff-von-unterwegs.md) · [Im Alltag](zugriff-von-unterwegs.md#im-alltag)
+- **Unterwegs (Zugriff per VPN)** – [Zugriff von unterwegs](zugriff-von-unterwegs.md) · [Im Alltag mit VPN](zugriff-von-unterwegs.md#im-alltag-mit-vpn)
 - **Update-Agent** → siehe *Host-Agent*
 - **Update-Prüfung abschalten (was sie überträgt)** – [Updates](betrieb-troubleshooting.md#updates) · [Der Einrichtungsassistent](installation.md#der-einrichtungsassistent)
 - **Update fehlgeschlagen** – [Was ein Update tut](betrieb-troubleshooting.md#was-ein-update-tut) · [Update reparieren](betrieb-troubleshooting.md#update-reparieren) · [Zurück auf eine ältere Version](betrieb-troubleshooting.md#zurück-auf-eine-ältere-version)
@@ -465,6 +478,7 @@ ausführlichste Behandlung.
 - **WebDAV / Nextcloud** – [Eigener WebDAV-Speicher](storage-backends.md#eigener-webdav-speicher) · [Unverschlüsselte Adressen](storage-backends.md#unverschlüsselte-adressen) · [Voraussetzungen](voraussetzungen.md#dateiablage-onedrive-nextcloud-oder-ein-ordner-auf-dem-rechner)
 - **Webhook (Discord)** – [Webhook-Modus](benachrichtigungen.md#webhook-modus-rückfallebene)
 - **Webhook (Scan auslösen)** – [Scan-Webhook im eigenen Netz](dokumente-importieren.md#weg-5-scan-webhook-im-eigenen-netz)
+- **Weblink (Link im QR-Code)** – [Erkannte QR-Codes](dokumentansicht.md#erkannte-qr-codes)
 - **Weitere Angaben (Einzelposition)** – [Einzelpositionen der Rechnung](dokumentansicht.md#einzelpositionen-der-rechnung)
 - **Wiederherstellen (Backup)** – [Wiederherstellen](backup-wiederherstellung.md#wiederherstellen) · [Zwangssicherung davor](backup-wiederherstellung.md#wiederherstellen) · [Der Ernstfall](backup-wiederherstellung.md#der-ernstfall)
 - **Wiederherstellungscodes (Zwei-Faktor-Anmeldung)** – [Zwei-Faktor-Anmeldung](sicherheit.md#zwei-faktor-anmeldung)
@@ -487,6 +501,7 @@ ausführlichste Behandlung.
 - **Zugangsdaten im Backup** – [Was im Dump steht](backup-wiederherstellung.md#was-im-dump-steht) · [Geheimnisse](sicherheit.md#geheimnisse)
 - **Zugriffsumfang (OneDrive)** – [Zugriffsumfang umstellen](storage-backends.md#zugriffsumfang-umstellen) · [Wie weit der Zugriff auf die Dateiablage reicht](sicherheit.md#wie-weit-der-zugriff-auf-die-dateiablage-reicht)
 - **Zugang entziehen** – [Wenn ein Zugang endet](sicherheit.md#wenn-ein-zugang-endet)
+- **Zugang von außen (Cloudflare)** – [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) · [Einrichten](zugriff-von-unterwegs.md#einrichten) · [Wer darf hinein?](zugriff-von-unterwegs.md#wer-darf-hinein) · [Aus- und einschalten, entfernen](zugriff-von-unterwegs.md#aus--und-einschalten-entfernen) · [Wenn etwas nicht klappt](zugriff-von-unterwegs.md#wenn-etwas-nicht-klappt)
 - **Zurück-Taste (PWA)** – [Die Zurück-Taste im installierten Zustand](mobil-und-pwa.md#die-zurück-taste-im-installierten-zustand)
 - **Zurückgestellter Job** → siehe *Wartet bis …*
 - **Zurückgehalten (Periodenstatus)** – [Grundbegriffe](abrechnung-pkv-beihilfe.md#grundbegriffe) · [Zurückgehaltene Perioden](abrechnung-pkv-beihilfe.md#zurückgehaltene-perioden)

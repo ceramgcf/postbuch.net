@@ -37,6 +37,7 @@ import CloudfreiCard from '@/components/settings/CloudfreiCard';
 import PushInstanzCard from '@/components/settings/PushInstanzCard';
 import UpdateCard from '@/components/settings/UpdateCard';
 import { ScannerFreigabe, ErreichbarkeitCard } from '@/components/settings/FreigabeSchalter';
+import ZugangVonAussenCard from '@/components/settings/ZugangVonAussenCard';
 import StackCard from '@/components/settings/StackCard';
 import EmpfehlungenCard from '@/components/settings/EmpfehlungenCard';
 import DebugModusCard from '@/components/settings/DebugModusCard';
@@ -5137,7 +5138,12 @@ function SettingsSeite() {
       {tab === 'ki'                 && isAdmin && <KITab />}
       {tab === 'scanner'            && isAdmin && <ScannerTab />}
       {tab === 'onedrive'           && isAdmin && <AblageTab settings={settings} isLoading={isLoading} onRefresh={refreshAll} />}
-      {tab === 'menschen'           && isAdmin && <MenschenCard />}
+      {tab === 'menschen'           && isAdmin && (
+        <div className="space-y-6">
+          <ZugangVonAussenCard />
+          <MenschenCard />
+        </div>
+      )}
       {tab === 'verbleib'           && isAdmin && <VerbleibTab />}
       {tab === 'drucker'            && isAdmin && <DruckerTab />}
       {tab === 'mcp'                && canWrite && <McpTab />}

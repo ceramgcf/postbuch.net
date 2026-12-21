@@ -25,6 +25,14 @@ const BELEG_FELDER = [
   { feld: 'betrag', label: 'Betrag (€)', dezimal: true },
 ];
 
+/** Leere Begründungen/Zusatzangaben und Platzhalter wie „NULL“ (manche KI-Modelle liefern
+ *  sie als Text) werden nicht angezeigt. */
+const LEERER_TEXT = /^(null|none|n\/a|-|–)$/i;
+function hatText(wert) {
+  const text = String(wert ?? '').trim();
+  return text !== '' && !LEERER_TEXT.test(text);
+}
+
 function dezimalPayload(wert) {
   const s = String(wert ?? '').trim();
   if (!s.includes(',')) return s || null;
@@ -298,12 +306,12 @@ export function ArztPositionenCard({ postid, positionen = [], abweichung, istTie
             unten={<span className={cn('truncate font-mono', gekuerzt && 'text-red-400')}>{kennzahlen}</span>}
             untenRechts={aktionen(pos, gekuerzt)}
           >
-            {pos.zusatzangaben && (
+            {hatText(pos.zusatzangaben) && (
               <p className="text-xs text-muted-foreground">{pos.zusatzangaben}</p>
             )}
-            {pos.begruendung && (
+            {hatText(pos.begruendung) && (
               <p className="text-xs text-muted-foreground">
-                <span className="font-medium text-foreground/70">{istTier ? 'Begründung: ' : 'Begründung (Faktor > 2,3): '}</span>
+                <span className="font-medium text-foreground/70">{istTier ? 'Begründung: ' : 'Begründung erhöhter Faktor: '}</span>
                 {pos.begruendung}
               </p>
             )}
@@ -366,7 +374,7 @@ export function ArztPositionenCard({ postid, positionen = [], abweichung, istTie
                           <TableCell className="font-mono text-xs">{pos.goa_goz_gebueh_pzn || '–'}</TableCell>
                           <TableCell className="hyphens-auto">
                             {pos.leistung || '–'}
-                            {pos.zusatzangaben && (
+                            {hatText(pos.zusatzangaben) && (
                               <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{pos.zusatzangaben}</span>
                             )}
                           </TableCell>
@@ -376,11 +384,11 @@ export function ArztPositionenCard({ postid, positionen = [], abweichung, istTie
                             {aktionen(pos, gekuerzt)}
                           </TableCell>
                         </TableRow>
-                        {pos.begruendung && (
+                        {hatText(pos.begruendung) && (
                           <TableRow className="hover:bg-transparent">
                             <TableCell />
                             <TableCell colSpan={6} className="pt-0 text-xs text-muted-foreground align-top">
-                              <span className="font-medium text-foreground/70">{istTier ? 'Begründung: ' : 'Begründung (Faktor > 2,3): '}</span>
+                              <span className="font-medium text-foreground/70">{istTier ? 'Begründung: ' : 'Begründung erhöhter Faktor: '}</span>
                               {pos.begruendung}
                             </TableCell>
                           </TableRow>

@@ -11,10 +11,10 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import { guardedFetch, readLimitedText, TIMEOUT_COMPLETION_MS, NetGuardError } from '../../net-guard.js';
-import { chatCompletionsUrl, embeddingsUrl, kannPdfEmpfangen, permanentError } from '../registry.js';
+import { chatCompletionsUrl, embeddingsUrl, kannPdfEmpfangen, permanentError, LOKAL_ID } from '../registry.js';
 import {
   resolveReasoningEffort, learnReasoningCapability, istExtraktion, openaiExtraktionsEffort, openaiEffortAbgelehnt,
-  extraktionsModus,
+  extraktionsModus, lokalDenkFelder,
 } from '../thinking-policy.js';
 
 const OPENAI_PROMPT_CACHE_TTL = '30m';
@@ -293,6 +293,7 @@ export async function callOpenAI(model, prompt, opts, provider) {
       { maxTokens, jsonMode },
     );
     if (reasoningEffort != null) body.reasoning_effort = reasoningEffort;
+    if (lokalFelder) Object.assign(body, lokalFelder);
     return body;
   };
 
@@ -311,7 +312,12 @@ export async function callOpenAI(model, prompt, opts, provider) {
   const modus = extraktion ? extraktionsModus(provider?.id, model, zweck) : null;
   let reasoningEffort;
   let reasoningProbe = false;
-  if (extraktion) {
+  // Die eingebaute lokale KI kennt kein reasoning_effort, nur Denken an/aus
+  // (siehe lokalDenkFelder): sie denkt immer, auch bei denkenden Zwecken.
+  const lokalFelder = provider?.id === LOKAL_ID ? lokalDenkFelder(modus) : null;
+  if (lokalFelder) {
+    reasoningEffort = undefined;
+  } else if (extraktion) {
     reasoningEffort = openaiExtraktionsEffort(provider?.id, model, modus);
   } else {
     ({ effort: reasoningEffort, probe: reasoningProbe } =

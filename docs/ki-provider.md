@@ -84,6 +84,13 @@ Für lokale Server (Ollama, LM Studio, vLLM …) sind PDF und Bild deshalb zunä
 **aus**. Schalte sie erst frei, wenn du geprüft hast, dass dein Modell das
 wirklich kann.
 
+Eingescannte Dokumente gehen immer als Bild an die KI: Erkennt postbuch.net,
+dass ein PDF nur unsichtbaren Text enthält (die nachträgliche Texterkennung
+eines Scanners oder einer Scan-App), entfernt es diese Textebene vor der
+Analyse, egal über welchen Weg das Dokument kam. Die Texterkennung ist oft
+fehlerhaft, das Bild dagegen vollständig. PDFs mit sichtbarem Text bleiben
+unverändert, und für die Suche bleibt die Textebene in der Ablage erhalten.
+
 Kann ein Modell weder PDF noch Bilder, bekommt es statt des PDFs den lokal
 extrahierten Text. In diesem Fall wird die OCR-Textebene nie entfernt – sie ist
 dann die einzige Informationsquelle. Solche Modelle werden nicht empfohlen, weil
@@ -210,6 +217,12 @@ nicht rechtzeitig fertig geworden, setzt der Agent ihn fort; scheitert die
 Umstellung aus einem anderen Grund, versucht er es nach sechs Stunden erneut.
 Sofort neu anstoßen lässt sie sich im Reiter **Stack** mit **Modell
 aktualisieren**.
+
+Die lokale KI denkt vor jeder Antwort nach, bei allen Dokumentarten; ohne
+das liest ein Modell dieser Größe Daten und Beträge deutlich schlechter. Mit
+Grafikkarte dauert ein Dokument so etwa ein bis zwei Minuten statt rund 20
+Sekunden. Eine Obergrenze verhindert endloses Nachdenken; danach gibt das
+Modell sein Ergebnis aus.
 
 Ausschalten oder entfernen lässt sich der Dienst jederzeit. Sind ihm noch
 Modellklassen zugeordnet, fragt postbuch.net vorher nach; diese Aufgaben
@@ -666,7 +679,9 @@ nur Abschnitte, die darin fehlen.
 
 Ein neuer Hilfekorpus wird erst aktiviert, wenn er vollständig ist. Während des
 Aufbaus oder bei einem Providerfehler bleibt deshalb der letzte vollständige
-Stand nutzbar. Den Zustand zeigt die Embedding-Karte unter
+Stand nutzbar. Scheitert ein Lauf, etwa an einer kurzen Netzstörung, versucht
+postbuch.net es alle zehn Minuten erneut, höchstens sechsmal bis zum nächsten
+Neustart. Den Zustand zeigt die Embedding-Karte unter
 ![Einstellungen-Symbol](icons/settings.svg) `Einstellungen → KI`; der Lauf
 selbst erscheint in der Aufgabenanzeige.
 

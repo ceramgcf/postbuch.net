@@ -11,6 +11,8 @@ import {
   WARN_THRESHOLD,
 } from '../middleware/login-rate-limit.js';
 import * as zweiterFaktor from '../service/zweiter-faktor.js';
+import { anmeldungErlaubt } from '../service/zugang-extern.js';
+import { appLog } from '../app-log.js';
 
 const router = Router();
 const ADMIN_USERNAME = 'admin';
@@ -110,6 +112,15 @@ router.post('/login', loginRateLimit, async (req, res) => {
   const username = String(req.body.username ?? '').trim();
   if (!username || !password) {
     return res.status(400).json({ error: 'Benutzername und Passwort erforderlich' });
+  }
+
+  // Von außen (Tunnel) nur, wenn die bei Cloudflare bestätigte E-Mail zu
+  // genau diesem Konto gehört – geprüft VOR dem Passwort, mit derselben
+  // neutralen Antwort wie ein falsches Passwort.
+  if (req.kanalExtern) {
+    const erlaubt = await anmeldungErlaubt(username, req.externEmail).catch(() => false);
+    appLog('INFO', 'auth', `Anmeldeversuch von außen für ${username}: ${erlaubt ? 'E-Mail passt' : 'abgewiesen (E-Mail passt nicht)'}`);
+    if (!erlaubt) return loginFailed(req, res);
   }
 
   // --- Admin check (env-based, not stored in DB) ---

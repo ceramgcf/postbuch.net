@@ -29,16 +29,21 @@ zeitweise abgeschalteter Server verliert nichts, holt aber Verpasstes nicht
 vollständig nach.
 
 **Kann ich postbuch.net aus dem Internet erreichbar machen?**
-Davon wird dringend abgeraten. Die Anwendung gehört ins eigene Netz oder hinter
-ein VPN. postbuch.net ist nicht für den offenen Betrieb gehärtet, und daran
-ändern weder HTTPS noch starke Passwörter noch die
-[Zwei-Faktor-Anmeldung](sicherheit.md#zwei-faktor-anmeldung) etwas. Siehe
-[Sicherheit](sicherheit.md#grenzen--was-postbuchnet-nicht-leistet).
+Per Portfreigabe am Router: nein, davon wird dringend abgeraten. Die Anwendung
+gehört ins eigene Netz oder hinter ein VPN. postbuch.net ist nicht für den
+offenen Betrieb gehärtet, und daran ändern weder HTTPS noch starke Passwörter
+noch die [Zwei-Faktor-Anmeldung](sicherheit.md#zwei-faktor-anmeldung) etwas
+(siehe [Sicherheit](sicherheit.md#grenzen--was-postbuchnet-nicht-leistet)).
+Einzige vorgesehene Ausnahme ist der
+[Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) über einen Cloudflare
+Tunnel: Er öffnet keinen Port, und vor postbuch.net stehen ein Einmal-Code von
+Cloudflare und die normale Anmeldung.
 
 **Wie komme ich von unterwegs an meine Dokumente?**
-Über ein VPN ins Heimnetz, etwa mit WireGuard auf der FRITZ!Box oder mit
-Tailscale. Die gewohnte Adresse, installierte App und Push-Nachrichten
-funktionieren dann wie zu Hause. Schritt für Schritt unter
+Am besten über ein VPN ins Heimnetz, etwa mit WireGuard auf der FRITZ!Box oder
+mit Tailscale. Die gewohnte Adresse, installierte App und Push-Nachrichten
+funktionieren dann wie zu Hause. Ohne VPN geht es über den Zugang von außen per
+Cloudflare Tunnel. Alle drei Wege Schritt für Schritt unter
 [Zugriff von unterwegs](zugriff-von-unterwegs.md).
 
 **Warum funktioniert meine DuckDNS-Subdomain in meinem Netzwerk nicht?**

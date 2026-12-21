@@ -13,12 +13,16 @@ export const KI_KATEGORIE_LABEL = {
   kuerzung_nachlese:           'Kürzungszerlegung – Nachlese',
   embedding:                   'Embedding',
   search:                      'Such-Embedding',
+  messung:                     'Embedding-Messung',
   akte_vorschlag:              'Akte-Vorschlag',
   'kostentraeger-profilierung': 'Kostenträger-Profil',
   chat:                        'Assistent',
   chat_title:                  'Assistent-Titel',
   other:                       'Sonstiges',
 };
+
+/** Kategorien reiner Vektor-Aufrufe (kein Sprachmodell liest das Dokument). */
+export const NUR_VEKTOR_KATEGORIEN = new Set(['embedding', 'search', 'messung']);
 
 export const kiKategorieLabel = (k) => KI_KATEGORIE_LABEL[k] || k;
 

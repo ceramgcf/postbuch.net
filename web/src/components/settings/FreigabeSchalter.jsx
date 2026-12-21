@@ -176,6 +176,13 @@ function WindowsNetzwerkzugriff({ status }) {
         {status.aktiv === true ? 'Freigabe aktiv' : status.aktiv === false ? 'Freigabe aus' : 'Firewall-Status unbekannt'}
         {zeit && <span className="text-muted-foreground"> · zuletzt vom Installer geprüft am {zeit}</span>}
       </p>
+      {status.fehlendePorts?.length > 0 && (
+        <Testergebnis status="fehler">
+          Die Freigabe umfasst den HTTPS-Port {status.fehlendePorts.join(', ')} noch nicht. Andere Geräte erreichen
+          postbuch.net deshalb nicht über die HTTPS-Adresse. Schalte die Netzwerkfreigabe im Installer einmal aus und
+          wieder ein.
+        </Testergebnis>
+      )}
       <p className="text-xs text-muted-foreground">
         Öffne auf dem Server-PC <strong>Windows-Einstellungen → Apps → Installierte Apps → postbuch.net Server → Ändern</strong>.
         Wähle im Installer <strong>Netzwerkfreigabe ändern</strong>. Den Eintrag findest du auch unter

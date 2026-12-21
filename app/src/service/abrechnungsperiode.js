@@ -79,6 +79,48 @@ export async function loeseHerkunftAuf(client, person, kostentraeger, geloeschte
 }
 
 /**
+ * Löscht eine eingereichte Periode, die durch Umbuchen leer geworden ist –
+ * typischerweise eine Restperiode, deren letzte Rechnung erneut eingereicht
+ * wird. Leer heißt: kein Abschlussbescheid, keine Rechnung, keine Anpinnung,
+ * keine Prüfvormerkung. Eine Periode, die je Ziel einer Abrechnungssession war,
+ * bleibt als Spur dieser Einreichung stehen und kann manuell abgeschlossen
+ * werden. Der Aufrufer hält die Periodensperre.
+ *
+ * @returns {Promise<boolean>} true, wenn die Periode gelöscht wurde
+ */
+export async function entferneLeereEingereichtePeriode(client, person, kostentraeger, periode) {
+  const spalte = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
+  const kandidat = await client.query(
+    `SELECT 1 FROM abrechnungsperiode_buch ab
+      WHERE ab.person = $1 AND ab.kostentraeger = $2 AND ab.periode = $3
+        AND ab.status = 'SUBMITTED' AND ab.eb_postid IS NULL
+        AND NOT EXISTS (SELECT 1 FROM arztrechnung a
+                         WHERE a.behandelte_person = ab.person AND a.${spalte} = ab.periode)
+        AND NOT EXISTS (SELECT 1 FROM dokument_pin d
+                         WHERE d.person = ab.person AND d.kostentraeger = ab.kostentraeger
+                           AND d.periode = ab.periode)
+        AND NOT EXISTS (SELECT 1 FROM beihilfe_kuerzung_pkv_pruefung b
+                         WHERE b.person = ab.person AND b.kostentraeger = ab.kostentraeger
+                           AND b.periode = ab.periode)
+        AND NOT EXISTS (SELECT 1 FROM _abrechnung_session_ziel z
+                         WHERE z.person = ab.person AND z.kostentraeger = ab.kostentraeger
+                           AND z.periode = ab.periode)
+      FOR UPDATE`,
+    [person, kostentraeger, periode]
+  );
+  if (kandidat.rows.length === 0) return false;
+  await loeseHerkunftAuf(client, person, kostentraeger, periode, null);
+  await client.query(
+    `DELETE FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND periode = $3`,
+    [person, kostentraeger, periode]
+  );
+  appLog('INFO', 'abrechnungsperiode',
+    `Leere eingereichte Periode ${person}/${kostentraeger}/${periode} nach Umbuchen gelöscht`,
+    { entity: 'abrechnungsperiode', entityId: `${person}/${kostentraeger}/${periode}` });
+  return true;
+}
+
+/**
  * Blockiert konkurrierende Ziel-/Dokument-/Vormerkungsoperationen, solange für
  * (person, kostentraeger, periode) eine aktive Abrechnungssession existiert.
  * `client` muss die Periodenzeile bereits FOR UPDATE gesperrt haben.
@@ -154,6 +196,13 @@ const anzeige = (status) => STATUS_ANZEIGE[status] || status;
  *   - COLLECTING → SUBMITTED   (Undo von SUBMITTED→COLLECTING)
  *   - OMITTED → COLLECTING     (Undo von COLLECTING→OMITTED)
  *   - COLLECTING → OMITTED     (Redo nach OMITTED-Undo)
+ *   - SUBMITTED → COMPLETED    (manueller Abschluss, nur ohne Rechnungen)
+ *   - COMPLETED → SUBMITTED    (Wieder öffnen, nur ohne Abschlussbescheid)
+ *
+ * Eine eingereichte Periode ohne Rechnungen (nur Anpinnungen oder
+ * PKV-Prüfvormerkungen) kann kein Bescheid abschließen, denn der Abschluss
+ * hängt an Rechnungstreffern (service/periodenabschluss.js). Sie wird deshalb
+ * von Hand abgeschlossen und trägt dann keinen `eb_postid`.
  */
 export async function setPeriodeStatus({ person, kostentraeger, periode, targetStatus, expectedCurrentStatus }) {
   const VALID = new Set(['COLLECTING', 'SUBMITTED', 'COMPLETED', 'OMITTED']);
@@ -166,11 +215,12 @@ export async function setPeriodeStatus({ person, kostentraeger, periode, targetS
     await sperrePerioden(client, [{ person, kostentraeger }]);
 
     const cur = await client.query(
-      `SELECT status FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
+      `SELECT status, eb_postid FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
       [person, kostentraeger, periode]
     );
     if (cur.rows.length === 0) throw new Error('Periode nicht gefunden');
     const currentStatus = cur.rows[0].status;
+    const ebPostid = cur.rows[0].eb_postid;
 
     if (expectedCurrentStatus && currentStatus !== expectedCurrentStatus) {
       throw new Error(`Aktueller Status ist '${anzeige(currentStatus)}', erwartet '${anzeige(expectedCurrentStatus)}'`);
@@ -178,11 +228,12 @@ export async function setPeriodeStatus({ person, kostentraeger, periode, targetS
 
     // Übergangsregeln
     const allowed = {
-      SUBMITTED:   ['COLLECTING'],
+      SUBMITTED:   ['COLLECTING', 'COMPLETED'],
       COLLECTING:  ['SUBMITTED', 'OMITTED'],
       OMITTED:     ['COLLECTING'],
+      COMPLETED:   ['SUBMITTED'],
     };
-    if (currentStatus === 'COMPLETED') {
+    if (currentStatus === 'COMPLETED' && ebPostid) {
       throw new Error('ABGESCHLOSSEN-Perioden können nur durch Löschen des Erstattungsbescheids zurückgesetzt werden');
     }
     if (currentStatus === 'WITHHELD') {
@@ -193,6 +244,35 @@ export async function setPeriodeStatus({ person, kostentraeger, periode, targetS
     }
 
     await throwIfSessionLocked(client, person, kostentraeger, periode);
+
+    if (currentStatus === 'SUBMITTED' && targetStatus === 'COMPLETED') {
+      const spalte = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
+      const rechnungen = await client.query(
+        `SELECT count(*)::int AS anzahl FROM arztrechnung WHERE behandelte_person = $1 AND ${spalte} = $2`,
+        [person, periode]
+      );
+      if (rechnungen.rows[0].anzahl > 0) {
+        const err = new Error('Perioden mit Rechnungen schließt der Erstattungsbescheid ab. Manuell abschließen lassen sich nur Perioden ohne Rechnungen.');
+        err.code = 'PERIODE_HAT_RECHNUNGEN';
+        throw err;
+      }
+      // Noch nicht eingereichte Anhänge gehören in die nächste Einreichung,
+      // nicht in eine abgeschlossene Periode.
+      const vorgemerkt = await client.query(
+        `SELECT 1 FROM dokument_pin
+          WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND status = 'VORGEMERKT'
+         UNION ALL
+         SELECT 1 FROM beihilfe_kuerzung_pkv_pruefung
+          WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND status = 'VORGEMERKT'
+         LIMIT 1`,
+        [person, kostentraeger, periode]
+      );
+      if (vorgemerkt.rows.length > 0) {
+        const err = new Error('Die Periode enthält noch vorgemerkte Anhänge. Bitte zuerst verschieben oder entfernen.');
+        err.code = 'PERIODE_HAT_VORMERKUNGEN';
+        throw err;
+      }
+    }
 
     if (currentStatus === 'COLLECTING' && (targetStatus === 'SUBMITTED' || targetStatus === 'OMITTED')) {
       await throwIfOffenePruefvormerkung(client, person, kostentraeger, periode,

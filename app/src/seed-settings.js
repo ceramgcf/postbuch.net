@@ -22,6 +22,11 @@ await client.query('SET search_path = postbuch, public');
 const force = process.env.ENV_FORCE_OVERRIDE === '1';
 if (force) console.log('[seed] ENV_FORCE_OVERRIDE=1: DB values will be overridden');
 
+function pipelineParallelAusEnv(roh) {
+  const n = Number(String(roh ?? '').trim());
+  return Number.isInteger(n) && n >= 1 && n <= 10 ? n : undefined;
+}
+
 const seeds = [
   { key: 'instance_name',         env: process.env.INSTANCE_NAME },
   { key: 'session_secret',        env: process.env.SESSION_SECRET },
@@ -41,6 +46,10 @@ const seeds = [
   { key: 'discord_channel_id',    env: process.env.DISCORD_CHANNEL_ID },
   { key: 'app_host',              env: process.env.APP_BASE_URL },
   { key: 'scanner_device_url',    env: process.env.SCANNER_DEVICE_URL },
+  // Startwert des Installers (unter Windows 1, damit die lokale KI nicht für
+  // mehrere Analysen gleichzeitig Speicher braucht). Nur 1–10 als Ganzzahl;
+  // alles andere bleibt beim Standard aus scannerDefaults.
+  { key: 'pipeline_max_parallel', env: pipelineParallelAusEnv(process.env.PIPELINE_MAX_PARALLEL) },
 ];
 
 // Scanner/Cleaner-Defaults — werden nur geschrieben wenn noch nicht vorhanden (kein force).

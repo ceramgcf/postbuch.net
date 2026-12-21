@@ -310,7 +310,7 @@ export async function nachRestoreDiensteAnfordern() {
   const { rows } = await db.query("SELECT value FROM postbuch._settings WHERE key = 'nach_restore'");
   const nr = rows[0]?.value;
   if (!nr || typeof nr !== 'object' || nr.diensteAngefordertAm) return 'fertig';
-  if (nr.profil?.module?.scanner !== true) return 'fertig';
+  if (!(await scannerLiefImGesichertenSystem(nr))) return 'fertig';
   const r = await scannerProfilAutoSchalten(true, 'restore');
   if (r.ok && r.grund === 'bereits-erreicht') {
     await nachRestoreMarkieren('diensteAngefordertAm');
@@ -323,6 +323,21 @@ export async function nachRestoreDiensteAnfordern() {
   return 'weiter'; // Auftrag gestellt oder ein anderer läuft noch
 }
 let nachRestoreAuftraege = 0;
+
+/**
+ * Sicherungen vor 3.0.0 tragen kein Stack-Profil. Dann zählt die übernommene
+ * Scanner-Adresse: Ohne laufenden Scan-Dienst wäre sie nutzlos, und gesetzt
+ * wird sie nur, wenn der Scanner im gesicherten System eingerichtet war.
+ */
+export async function scannerLiefImGesichertenSystem(nr) {
+  const module = nr.profil?.module;
+  if (module && typeof module === 'object') return module.scanner === true;
+  const { rows } = await db.query(
+    "SELECT value FROM postbuch._settings WHERE key = 'scanner_device_url'",
+  );
+  const url = rows[0]?.value;
+  return typeof url === 'string' && url.trim() !== '';
+}
 
 export function startNachRestoreDienste() {
   const ende = Date.now() + 30 * 60 * 1000;

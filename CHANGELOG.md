@@ -24,6 +24,24 @@ Generator übergangen. Zum Release wird seine Überschrift durch
 
 ---
 
+## 3.1.0 – 2026-12-21
+
+- Neu: Zugang von außen ohne VPN über einen Cloudflare-Tunnel mit eigener Domain und Einmal-Code per E-Mail. Komplett in den Einstellungen einrichtbar, Freigabe je Person.
+- PKV-Abrechnung: Leere Perioden lassen sich von Hand abschließen. Nicht angekommene Rechnungen können erneut eingereicht werden.
+- PKV-Abrechnung: Bescheide schlagen passende Rechnungen vor und ordnen sich beim Bestätigen selbst zu.
+- PKV-Abrechnung: Offene Rechnungsvorschläge erscheinen als Karte auf dem Dashboard und lassen sich im Bescheid einzeln oder gesammelt übernehmen oder ablehnen.
+- KI-Erkennung: Gescannte Dokumente gehen immer als Bild an die KI. Rezepte nutzen das Bezugsdatum.
+- KI-Erkennung: IBAN, Kontoinhaber und Verwendungszweck kommen vorrangig aus dem GiroCode. Ein optionales Geburtsdatum verhindert, dass es als Rechnungsdatum gelesen wird.
+- Lokale KI: Das Modell denkt vor der Antwort nach und liest Datum und Beträge zuverlässiger.
+- Windows: Freigabe nur in privaten Netzwerken, bei eingerichtetem HTTPS auch für dessen Ports. Neue Installationen verarbeiten nur ein Dokument gleichzeitig.
+- Linux: Beim Start angelegte Datenordner gehören dem Nutzer der Installation.
+- Wiederherstellung: Kein Fehler mehr, wenn gerade die Hilfe aufbereitet wird. Aus Sicherungen vor 3.0 wird ein eingerichteter Scanner wieder eingeschaltet.
+- Scannen: Beim Kamerascan leuchtet das Licht nur im Livebild. Ein Flachbett-Abschluss nach dem automatischen Ende der Sitzung meldet keinen Fehler mehr.
+- Oberfläche: „Zurück zu …“ in der Hilfe. Eingaben überstehen Änderungen der Fenstergröße.
+- Oberfläche: Die mobile Dokumentansicht zeigt das ganze Dokument.
+- Oberfläche: Das Eingabefeld im Assistenten wird auf dem Handy beim Antippen nicht mehr am Rand abgeschnitten.
+- Sicherheit: Aktualisierte Bibliotheken schließen bekannte Schwachstellen.
+
 ## 3.0.1 – 2026-11-23
 
 - Installer: Alle Fragen kommen vorab mit Zusammenfassung, danach läuft die Installation ohne weitere Eingabe durch.

@@ -414,6 +414,62 @@ export function useSetErstattungZuordnung() {
   });
 }
 
+function invalidateUebernahme(qc, ebPostid, zuordnungen) {
+  qc.invalidateQueries({ queryKey: ['postbuch', 'detail', ebPostid] });
+  for (const z of zuordnungen || []) qc.invalidateQueries({ queryKey: ['postbuch', 'detail', z.arz_postid] });
+  qc.invalidateQueries({ queryKey: ['analyse'] });
+  qc.invalidateQueries({ queryKey: ['stats'] });
+  qc.invalidateQueries({ queryKey: ['abrechnungsperiode'] });
+  qc.invalidateQueries({ queryKey: ['bescheid-vorschlaege'] });
+}
+
+/** Bescheide mit offenen Rechnungsvorschlägen (Dashboard-Karte). */
+export function useBescheidVorschlaege({ enabled = true } = {}) {
+  return useQuery({
+    queryKey: ['bescheid-vorschlaege'],
+    queryFn: () => api.postbuch.bescheidVorschlaege(),
+    enabled,
+    staleTime: 60 * 1000,
+  });
+}
+
+function invalidateAblehnung(qc, ebPostid) {
+  qc.invalidateQueries({ queryKey: ['postbuch', 'detail', ebPostid] });
+  qc.invalidateQueries({ queryKey: ['bescheid-vorschlaege'] });
+}
+
+export function useLehneVorschlaegeAb() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ postid, zuordnungen }) => api.postbuch.lehneVorschlaegeAb(postid, zuordnungen),
+    onSuccess: (_data, { postid }) => invalidateAblehnung(qc, postid),
+  });
+}
+
+export function useNimmAblehnungZurueck() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ postid, zuordnungen }) => api.postbuch.nimmAblehnungZurueck(postid, zuordnungen),
+    onSuccess: (_data, { postid }) => invalidateAblehnung(qc, postid),
+  });
+}
+
+export function useUebernehmeVorschlaege() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ postid, zuordnungen }) => api.postbuch.uebernehmeVorschlaege(postid, zuordnungen),
+    onSuccess: (_data, { postid, zuordnungen }) => invalidateUebernahme(qc, postid, zuordnungen),
+  });
+}
+
+export function useNimmUebernahmeZurueck() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ postid, uebernahme }) => api.postbuch.nimmUebernahmeZurueck(postid, uebernahme),
+    onSuccess: (_data, { postid, uebernahme }) => invalidateUebernahme(qc, postid, uebernahme.zuordnungen),
+  });
+}
+
 export function useBescheidBearbeiten() {
   const qc = useQueryClient();
   return useMutation({

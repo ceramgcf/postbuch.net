@@ -628,6 +628,13 @@ function ScannerCard({ replaceForPostId = null, onReplaceComplete }) {
       if (replaceForPostId) awaitReplaceResult();
       else folgeScan([r.file]);
     } catch (err) {
+      // Der Scan-Dienst hat die Sitzung nach einer Minute ohne neue Seite
+      // schon selbst abgeschlossen; ihre Seiten laufen bereits.
+      if (err.payload?.code === 'sitzung-abgeschlossen') {
+        setSession({ active: false, pages: 0 });
+        setLastWarning(err.message);
+        return;
+      }
       setLastError(err.message);
     }
   }

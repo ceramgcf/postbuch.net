@@ -18,6 +18,7 @@ import { ablageLabel } from '@/lib/ablage';
 import { FAILED_DOCS_LAST_SEEN_KEY } from '@/lib/eingang';
 import { empfohlenerSchritt, offeneReste } from '@/pages/AblageUmzugPage';
 import OffeneEingaengeKarte from '@/components/dashboard/OffeneEingaengeKarte';
+import BescheidVorschlaegeKarte from '@/components/dashboard/BescheidVorschlaegeKarte';
 import NachRestoreHinweis from '@/components/dashboard/NachRestoreHinweis';
 import AppInstallierenKarte from '@/components/dashboard/AppInstallierenKarte';
 import PersonenFilter, { useDashboardPersonenFilter } from '@/components/dashboard/PersonenFilter';
@@ -817,6 +818,9 @@ export default function DashboardPage() {
 
       {/* Offene Eingänge inkl. Duplikatverdacht (sichtbar nur wenn vorhanden) */}
       <OffeneEingaengeKarte />
+
+      {/* Rechnungsvorschläge zu Erstattungsbescheiden (sichtbar nur wenn vorhanden) */}
+      <BescheidVorschlaegeKarte />
 
       {/* App-Installation anbieten, solange der Browser sie meldet (abwählbar) */}
       <AppInstallierenKarte />

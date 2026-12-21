@@ -377,6 +377,37 @@ export async function sperreZuordnungFuerBescheid(client, ebPostid) {
   return kostentraeger;
 }
 
+/**
+ * Sperrt vorab in einem Aufruf alle Perioden, die eine Neubewertung des
+ * Bescheids berühren kann: die Perioden, die er trägt, die Personen seiner
+ * Positionen und ihrer Rechnungen sowie `weiterePersonen` des Aufrufers.
+ * `sperrePerioden` ordnet nur innerhalb eines Aufrufs; wer erst einen Teil und
+ * später den Rest nachsperrt, kann mit einer Bestätigung über dieselben
+ * Personen in umgekehrter Reihenfolge verklemmen. Voraussetzung: Die
+ * Bescheidzuordnung ist bereits gesperrt.
+ */
+export async function sperrePeriodenFuerBescheid(client, ebPostid, kostentraeger, weiterePersonen = []) {
+  const r = await client.query(
+    `SELECT person, kostentraeger FROM postbuch.abrechnungsperiode_buch WHERE eb_postid = $1
+     UNION
+     SELECT p.person, $2::text FROM (
+       SELECT ep.behandelte_person AS person
+         FROM postbuch.erstattungsbescheid_einzelposition ep WHERE ep.postid = $1
+       UNION
+       SELECT a.behandelte_person
+         FROM postbuch.erstattungsbescheid_einzelposition ep
+         JOIN postbuch.arztrechnung a ON a.postid = ep.arz_postid
+        WHERE ep.postid = $1
+     ) p WHERE p.person IS NOT NULL AND $2::text IS NOT NULL`,
+    [ebPostid, kostentraeger ?? null],
+  );
+  const paare = r.rows.slice();
+  if (kostentraeger) {
+    for (const person of weiterePersonen) if (person) paare.push({ person, kostentraeger });
+  }
+  await sperrePerioden(client, paare);
+}
+
 export async function setzeBescheidwirkungZurueck(ebPostid, { grund = 'wiederverarbeitung', db = null } = {}) {
   return inTransaktion(db, async (client) => {
     await sperreZuordnungFuerBescheid(client, ebPostid);

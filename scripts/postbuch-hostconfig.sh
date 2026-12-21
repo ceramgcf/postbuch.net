@@ -24,6 +24,7 @@ hostconfig_env_setzen() { # $1 Datei, $2 Key, $3 Wert
     local datei="$1" key="$2" wert="$3" tmp backup gefunden=false
     case "$key" in
         COMPOSE_PROFILES|COMPOSE_FILE|WEB_PORT|APP_BASE_URL|DUCKDNS_DOMAIN|DUCKDNS_API_TOKEN|SCANNER_BIND|WEB_BIND) ;;
+        CF_TUNNEL_TOKEN) ;;
         POSTBUCH_ABLAGE_DIR|POSTBUCH_ABLAGE_ANZEIGE) ;;
         *) return 2 ;;
     esac
@@ -150,7 +151,7 @@ hostconfig_profile_lesen() { # $1 env; gibt die gültigen Profile kommagetrennt 
     roh=$(grep '^COMPOSE_PROFILES=' "$1" 2>/dev/null | tail -n1 | cut -d= -f2- || true)
     IFS=',' read -ra teile <<< "$roh"
     for teil in "${teile[@]}"; do
-        case "$teil" in scanner|embedding|caddy|lokalki) liste+=("$teil") ;; esac
+        case "$teil" in scanner|embedding|caddy|lokalki|tunnel) liste+=("$teil") ;; esac
     done
     (IFS=','; printf '%s' "${liste[*]}")
 }
@@ -159,9 +160,9 @@ hostconfig_profil_aktiv() { # $1 env $2 profil
     [[ ",$(hostconfig_profile_lesen "$1")," == *,"$2",* ]]
 }
 
-hostconfig_profil_setzen() { # $1 env $2 profil (scanner|embedding|lokalki) $3 an|aus
+hostconfig_profil_setzen() { # $1 env $2 profil (scanner|embedding|lokalki|tunnel) $3 an|aus
     local env="$1" profil="$2" modus="$3" teil neu=()
-    case "$profil" in scanner|embedding|lokalki) ;; *) return 2 ;; esac
+    case "$profil" in scanner|embedding|lokalki|tunnel) ;; *) return 2 ;; esac
     IFS=',' read -ra teile <<< "$(hostconfig_profile_lesen "$env")"
     for teil in "${teile[@]}"; do
         [[ -n "$teil" && "$teil" != "$profil" ]] && neu+=("$teil")
@@ -253,6 +254,60 @@ hostconfig_embedding_ruecktausch() { # $1 env $2 embedding-war-aktiv
         hostconfig_compose stop embedding || true
     fi
     return 1
+}
+
+# ── Zugang von außen (Compose-Profil tunnel, Dienst tunnel) ──────────────────
+# Der Startschlüssel kommt von der App (direkt von Cloudflare geholt) und
+# landet nur in der .env (600). cloudflared erreicht ausschließlich web:8080.
+# WEB_BIND und APP_BASE_URL bleiben unberührt: der Weg im Heimnetz bleibt
+# immer bestehen.
+HOSTCONFIG_TUNNEL_SECRET_RE='^[A-Za-z0-9+/=]{40,1024}$'
+
+hostconfig_tunnel_ruecktausch() { # $1 env $2 tunnel-war-aktiv
+    hostconfig_rollback "$1" || return 1
+    if [[ "$2" == true ]]; then
+        hostconfig_compose --profile tunnel up -d --force-recreate --no-deps tunnel || true
+    else
+        hostconfig_compose --profile tunnel stop tunnel || true
+    fi
+    return 1
+}
+
+hostconfig_tunnel_anwenden() { # $1 env $2 an|aus|entfernen $3 secret $4 war-aktiv
+    local env="$1" wert="$2" secret="$3" war="$4"
+    case "$wert" in
+        an)
+            [[ "$secret" =~ $HOSTCONFIG_TUNNEL_SECRET_RE ]] || return 2
+            hostconfig_env_setzen "$env" CF_TUNNEL_TOKEN "$secret" || return 1
+            hostconfig_profil_setzen "$env" tunnel an \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            hostconfig_compose_befristet 900 --profile tunnel pull tunnel \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            # web braucht das Netz `tunnel`; ohne Änderung ist das ein No-op.
+            hostconfig_compose up -d --no-deps web \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            hostconfig_compose --profile tunnel up -d --force-recreate --no-deps tunnel \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            # Ein falscher Schlüssel lässt cloudflared sofort enden; erst nach
+            # ein paar Sekunden zeigt „läuft“ etwas. Die Verbindung zu
+            # Cloudflare bestätigt danach die App selbst.
+            sleep 8
+            hostconfig_service_bereit tunnel \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            ;;
+        aus)
+            hostconfig_profil_setzen "$env" tunnel aus || return 1
+            hostconfig_compose --profile tunnel stop tunnel \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            ;;
+        entfernen)
+            hostconfig_profil_setzen "$env" tunnel aus || return 1
+            hostconfig_env_setzen "$env" CF_TUNNEL_TOKEN '' || return 1
+            hostconfig_dienste_entfernen tunnel '(^|/)cloudflare/cloudflared[:@]' tunnel \
+                || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
+            ;;
+        *) return 2 ;;
+    esac
 }
 
 # ── Lokale KI (Compose-Profil lokalki, Dienst llm) ───────────────────────────
@@ -533,7 +588,19 @@ hostconfig_lokalki_env_schreiben() { # $1 install
         fi
         printf 'POSTBUCH_LOKALKI_DATEIEN=%s\n' "$dateien"
     } > "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
-    chmod 644 "$tmp" && mv -fT -- "$tmp" "$ziel"
+    chmod 644 "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
+    hostconfig_besitz_wie_installation "$1" "$tmp"
+    mv -fT -- "$tmp" "$ziel"
+}
+
+# Der Agent läuft als root. Was er im Installationsverzeichnis anlegt, gehört
+# wie das Verzeichnis selbst dem Installationsbesitzer (nie rekursiv).
+hostconfig_besitz_wie_installation() { # $1 install $2 pfad
+    local besitzer
+    [[ $(id -u) -eq 0 ]] || return 0
+    besitzer=$(stat -c '%u:%g' -- "$1" 2>/dev/null) || return 0
+    [[ "$besitzer" == 0:* ]] && return 0
+    chown -h -- "$besitzer" "$2" 2>/dev/null || true
 }
 
 # Geleert, nie gelöscht: Compose vor 2.24 bricht ohne die Datei schon beim
@@ -541,7 +608,8 @@ hostconfig_lokalki_env_schreiben() { # $1 install
 hostconfig_lokalki_env_leeren() { # $1 install
     local ziel="${1:?}/data/lokalki.env"
     [[ -L "$ziel" ]] && rm -f -- "$ziel"
-    : > "$ziel" && chmod 644 "$ziel"
+    : > "$ziel" && chmod 644 "$ziel" || return 1
+    hostconfig_besitz_wie_installation "$1" "$ziel"
 }
 
 # COMPOSE_FILE aus festem Vokabular. Ohne GPU und ohne bisherigen Eintrag
@@ -878,7 +946,9 @@ hostconfig_ablage_setzen() { # $1 install $2 pfad(base64)
 hostconfig_anwenden() { # $1 install-dir $2 typ $3 wert $4 secret(optional)
     local install="$1" typ="$2" wert="$3" secret="${4:-}" env="$1/.env" caddyfile="$1/caddy/Caddyfile"
     local scanner_war_aktiv=false caddy_war_aktiv=false embedding_war_aktiv=false lokalki_war_aktiv=false
+    local tunnel_war_aktiv=false
     cd "$install" || return 1
+    hostconfig_profil_aktiv "$env" tunnel && tunnel_war_aktiv=true
     hostconfig_scanner_aktiv "$env" && scanner_war_aktiv=true
     hostconfig_embedding_aktiv "$env" && embedding_war_aktiv=true
     hostconfig_profil_aktiv "$env" lokalki && lokalki_war_aktiv=true
@@ -1083,6 +1153,9 @@ hostconfig_anwenden() { # $1 install-dir $2 typ $3 wert $4 secret(optional)
         ablage)
             [[ "$wert" == setzen ]] || return 2
             hostconfig_ablage_setzen "$install" "$secret" || return $?
+            ;;
+        tunnel)
+            hostconfig_tunnel_anwenden "$env" "$wert" "$secret" "$tunnel_war_aktiv" || return $?
             ;;
         *) return 2 ;;
     esac

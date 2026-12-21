@@ -60,6 +60,8 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-postbuch}
       PORT: 3421
+      # Subnetz des Netzes `tunnel` (siehe unten): Absenderprüfung im extern-gate.
+      POSTBUCH_TUNNEL_NETZ: ${POSTBUCH_TUNNEL_NETZ:-10.213.47.0/28}
       NODE_ENV: production
       TZ: Europe/Berlin
       # ── Seed-only: alle anderen Werte ──
@@ -99,6 +101,8 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-}
       # „Komplett lokal“ aus dem Installer: Modellklassen auf die lokale KI (nur Erstinstallation).
       POSTBUCH_KI: ${POSTBUCH_KI:-}
+      # Windows-Installation: nur ein Dokument gleichzeitig in der Pipeline (nur Erstinstallation).
+      PIPELINE_MAX_PARALLEL: ${PIPELINE_MAX_PARALLEL:-}
       ONEDRIVE_CLIENT_ID: ${ONEDRIVE_CLIENT_ID:-}
       ONEDRIVE_CLIENT_SECRET: ${ONEDRIVE_CLIENT_SECRET:-}
       ONEDRIVE_TENANT_ID: ${ONEDRIVE_TENANT_ID:-}
@@ -146,8 +150,34 @@ services:
     # ist die Oberfläche nur noch über Caddy erreichbar (spricht web:80 direkt an).
     ports:
       - "${WEB_BIND:+${WEB_BIND:-}:}${WEB_PORT:-3420}:80"
+    # Port 8080 (Zugang von außen) wird nicht veröffentlicht: nur cloudflared
+    # erreicht ihn über das Netz `tunnel`.
     networks:
       - postbuch
+      - tunnel
+
+  # Zugang von außen über Cloudflare Tunnel. Eingeschaltet wird er nur in der
+  # Oberfläche (Einstellungen → Zugang von außen); der Host-Agent setzt dann
+  # CF_TUNNEL_TOKEN und das Profil. cloudflared sieht nur web:8080, weder die
+  # App noch die Datenbank.
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    profiles:
+      - tunnel
+    container_name: postbuch-tunnel
+    restart: unless-stopped
+    depends_on:
+      - web
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:-}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - tunnel
 
   embedding:
     build: ./embedding
@@ -222,6 +252,14 @@ services:
       - --jinja
       - --reasoning
       - "off"
+      # Die App schaltet das Denken je Anfrage ein (chat_template_kwargs, mit
+      # eigenem Sampling, siehe lib/llm/thinking-policy.js). Das Budget ist nur
+      # die Notbremse gegen Endlosdenken: danach fügt llama.cpp den Satz ein und
+      # das Modell gibt die Antwort aus. Üblich sind 2.000–5.000 Denk-Token.
+      - --reasoning-budget
+      - "8192"
+      - --reasoning-budget-message
+      - "Ich habe genug überlegt und gebe jetzt das Ergebnis aus."
       - --temp
       - "0"
       - --host
@@ -232,6 +270,12 @@ services:
       - gemma
       - --sleep-idle-seconds
       - "300"
+    # Prompt-Cache im Arbeitsspeicher begrenzen (llama.cpp-Vorgabe 8 GB, mehr
+    # als die Stufen in lokal-modelle.kv an Arbeitsspeicher voraussetzen). Den
+    # gemeinsamen Anfang aufeinanderfolgender Anfragen (Systemprompt) hält der
+    # Slot ohnehin; der Cache bewahrt zusätzlich etwa einen älteren Stand.
+      - --cache-ram
+      - "1024"
     read_only: true
     tmpfs:
       - /tmp
@@ -330,6 +374,15 @@ services:
 networks:
   postbuch:
     driver: bridge
+  # Eigenes Netz nur für web ↔ cloudflared, mit festem Subnetz: Die App erkennt
+  # Tunnel-Anfragen auch am Absender (POSTBUCH_TUNNEL_NETZ, gleicher Wert).
+  # 10.x liegt nicht in Dockers Standard-Pools; bei Kollision mit dem Heimnetz
+  # in der .env überschreiben.
+  tunnel:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${POSTBUCH_TUNNEL_NETZ:-10.213.47.0/28}
 
 volumes:
   embedding-modelle:

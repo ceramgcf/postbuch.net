@@ -20,6 +20,7 @@ import path from 'path';
 import { constants } from 'fs';
 import { gunzip } from 'zlib';
 import { atomicPgRestore, setupRestoreCleanupSql } from '../lib/pg-restore.js';
+import { mitAngehaltenemHilfekorpus } from '../service/help-corpus.js';
 import { geheimeSettingsDerInstanz } from '../lib/geheime-settings.js';
 import { hostSettingsDerInstanz } from '../lib/host-settings.js';
 import { getClient } from '../db.js';
@@ -864,7 +865,7 @@ async function einspielen(req, res, rawBuffer, sidecarAusOrdner = null) {
       await writeFile(tempPath, dumpBuffer, { mode: 0o600 });
 
       const pgEnv = { ...process.env, PGPASSWORD: process.env.POSTGRES_PASSWORD };
-      await atomicPgRestore(
+      await mitAngehaltenemHilfekorpus(async () => atomicPgRestore(
         tempPath,
         process.env.POSTGRES_HOST || 'postgres',
         process.env.POSTGRES_PORT || '5432',
@@ -872,7 +873,7 @@ async function einspielen(req, res, rawBuffer, sidecarAusOrdner = null) {
         process.env.POSTGRES_DB   || 'postbuch',
         pgEnv,
         setupRestoreCleanupSql({ zusatzDeks, geheimnisse: await geheimeSettingsDerInstanz(), hostwerte: await hostSettingsDerInstanz() }),
-      );
+      ));
 
       await rm(FLAG_FILE, { force: true });
 

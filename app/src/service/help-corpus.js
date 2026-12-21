@@ -31,6 +31,62 @@ const NAVIGATION_FILES = new Set(['README.md', 'stichwortverzeichnis.md']);
 
 let sourceCache = null;
 let laufPromise = null;
+let angehalten = false;
+let fehlversuche = 0;
+let wiederholTimer = null;
+// Ein gescheiterter Aufbau (etwa eine kurze Netzstörung zum Embedding-Anbieter)
+// wird nachgeholt, statt bis zum nächsten App-Start liegen zu bleiben.
+const WIEDERHOLUNG_NACH_MS = 10 * 60 * 1000;
+const MAX_WIEDERHOLUNGEN = 6;
+
+/** Ein laufender Aufbau wurde für eine Wiederherstellung angehalten. */
+export class HilfekorpusAngehalten extends Error {
+  constructor() {
+    super('Aufbau der Hilfe für die Wiederherstellung angehalten');
+    this.code = 'HILFEKORPUS_ANGEHALTEN';
+  }
+}
+
+function pruefeAngehalten() {
+  if (angehalten) throw new HilfekorpusAngehalten();
+}
+
+/**
+ * Führt `fn` (eine Wiederherstellung der Datenbank) aus, während kein Aufbau
+ * des Hilfekorpus läuft. Ein laufender Aufbau bricht am nächsten Abschnitt ab;
+ * danach hält diese Funktion die Sperre des Aufbaus, bis `fn` fertig ist.
+ * Sonst schriebe der Aufbau nach dem Einspielen Abschnitte zu einem Korpus,
+ * den es in der eingespielten Datenbank nicht gibt.
+ */
+export async function mitAngehaltenemHilfekorpus(fn, { wartezeitMs = 90_000 } = {}) {
+  angehalten = true;
+  let client = null;
+  let locked = false;
+  let erfolgreich = false;
+  try {
+    client = await pool.connect();
+    const ende = Date.now() + wartezeitMs;
+    for (;;) {
+      const r = await client.query('SELECT pg_try_advisory_lock($1) AS ok', [HELP_LOCK_ID]);
+      locked = r.rows[0]?.ok === true;
+      if (locked) break;
+      if (Date.now() > ende) {
+        throw new Error('Die Hilfe wird gerade aufbereitet und ließ sich nicht anhalten. Bitte in ein bis zwei Minuten erneut versuchen.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const ergebnis = await fn();
+    erfolgreich = true;
+    return ergebnis;
+  } finally {
+    if (locked) await client.query('SELECT pg_advisory_unlock($1)', [HELP_LOCK_ID]).catch(() => {});
+    client?.release();
+    angehalten = false;
+    // Nach einer gescheiterten Wiederherstellung läuft die App weiter; ein
+    // angehaltener Aufbau wird dann nachgeholt. Nach Erfolg startet die App neu.
+    if (!erfolgreich) startHelpEmbeddingJob({ reason: 'nach-wiederherstellung' });
+  }
+}
 
 function sha256(text) {
   return createHash('sha256').update(String(text), 'utf8').digest('hex');
@@ -241,6 +297,7 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
     const lock = await client.query('SELECT pg_try_advisory_lock($1) AS ok', [HELP_LOCK_ID]);
     locked = lock.rows[0]?.ok === true;
     if (!locked) return { status: 'laeuft_bereits', total: source.chunks.length, embedded: 0, reused: 0 };
+    pruefeAngehalten();
     if (await currentCorpusMatches(client.query.bind(client), korpusId)) {
       return { status: 'aktuell', korpusId, total: source.chunks.length, embedded: 0, reused: source.chunks.length };
     }
@@ -263,6 +320,7 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
     let mitgeliefert = 0;
     const vorberechnet = await vorberechneteHilfevektoren(signature);
     for (let i = 0; i < source.chunks.length; i++) {
+      pruefeAngehalten();
       const chunk = source.chunks[i];
       onItem?.(i + 1, source.chunks.length, chunk);
 
@@ -312,6 +370,7 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
         kategorie: 'embedding', entity: 'hilfe', entityId: chunk.abschnittId,
       });
       if (!erg) throw new Error('Der konfigurierte Embedding-Provider ist nicht einsatzbereit.');
+      pruefeAngehalten();
       await client.query(
         `INSERT INTO postbuch._hilfe_abschnitt
            (korpus_id, abschnitt_id, kapitel, kapitel_titel, ueberschrift, anker,
@@ -324,6 +383,7 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
       embedded++;
     }
 
+    pruefeAngehalten();
     await client.query('BEGIN');
     try {
       await client.query('UPDATE postbuch._hilfe_korpus SET aktiv = false WHERE aktiv = true');
@@ -355,6 +415,11 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
       { entity: 'hilfe', entityId: korpusId });
     return { status: 'bereit', korpusId, total: source.chunks.length, embedded, reused, mitgeliefert };
   } catch (err) {
+    if (err instanceof HilfekorpusAngehalten) {
+      appLog('INFO', 'hilfe-embedding', 'Aufbau der Hilfe für eine Wiederherstellung angehalten',
+        { entity: 'hilfe', entityId: korpusId });
+      throw err;
+    }
     await client.query(
       `UPDATE postbuch._hilfe_korpus
           SET status = 'fehlgeschlagen', aktiv = false, fehler = $2, completed_at = NOW()
@@ -374,6 +439,7 @@ export async function reconcileHelpCorpus({ settings = null, reason = 'manuell',
 /** Startet die Reconciliation fire-and-forget als sichtbaren Hintergrundjob. */
 export function startHelpEmbeddingJob({ reason = 'startup' } = {}) {
   if (laufPromise) return { started: false, reason: 'laeuft_bereits' };
+  if (wiederholTimer) { clearTimeout(wiederholTimer); wiederholTimer = null; }
   laufPromise = (async () => {
     const settings = await loadDynamicSettings();
     const source = await loadHelpSource();
@@ -400,11 +466,26 @@ export function startHelpEmbeddingJob({ reason = 'startup' } = {}) {
       tracker.complete(jobId, result);
       return result;
     } catch (err) {
+      if (err instanceof HilfekorpusAngehalten) {
+        tracker.completeAsCancelled(jobId, { status: 'angehalten' });
+        return { status: 'angehalten' };
+      }
       tracker.fail(jobId, err.message);
       throw err;
     }
-  })().catch((err) => {
+  })().then((result) => {
+    fehlversuche = 0;
+    return result;
+  }, (err) => {
     console.error(`[hilfe-embedding] ${reason} fehlgeschlagen:`, err.message);
+    if (fehlversuche < MAX_WIEDERHOLUNGEN) {
+      fehlversuche++;
+      wiederholTimer = setTimeout(() => {
+        wiederholTimer = null;
+        startHelpEmbeddingJob({ reason: `wiederholung-${fehlversuche}` });
+      }, WIEDERHOLUNG_NACH_MS);
+      wiederholTimer.unref?.();
+    }
     return { status: 'fehlgeschlagen', error: err.message };
   }).finally(() => { laufPromise = null; });
   return { started: true };

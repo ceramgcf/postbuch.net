@@ -46,3 +46,20 @@ export function scannerProfilAutoSchalten(an, angefordertVon) {
 export function embeddingProfilAutoSchalten(an, angefordertVon) {
   return profilAutoSchalten('embedding', an, angefordertVon);
 }
+
+/**
+ * Host-Auftrag für den Tunnel: `an` (mit Startschlüssel), `aus` oder
+ * `entfernen`. Nur von service/zugang-extern-einrichtung.js gerufen; der
+ * Schlüssel stammt direkt von Cloudflare und berührt nie den Browser.
+ */
+export async function tunnelSchalten(wert, { secret = '', angefordertVon } = {}) {
+  const agent = await leseAgentStatus();
+  if (!agent.vorhanden || !agent.capabilities?.includes('tunnel')) {
+    return { ok: false, grund: 'kein-agent' };
+  }
+  if (await leseAnforderung() || laufAktiv(await leseLaufStatus())) {
+    return { ok: false, grund: 'auftrag-laeuft' };
+  }
+  const nonce = await schreibeHostAnforderung({ typ: 'tunnel', wert, secret, angefordertVon });
+  return { ok: true, nonce };
+}

@@ -12,7 +12,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { writeFile, readFile, unlink, mkdir, readdir, rm } from 'fs/promises';
 import { randomUUID } from 'crypto';
-import { PDFDocument, PDFName, PDFNull, PDFNumber, PDFString, PDFArray, PDFDict, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFNull, PDFNumber, PDFString, PDFArray, PDFDict, PDFRawStream, decodePDFRawStream, StandardFonts, rgb } from 'pdf-lib';
 import { mitRechenplatz } from './ressourcen.js';
 
 const execFileAsync = promisify(execFile);
@@ -96,6 +96,143 @@ export async function stripTextLayer(pdfBuffer) {
   } finally {
     await unlink(inputPath).catch(() => {});
     await unlink(outputPath).catch(() => {});
+  }
+}
+
+// Grenzen der Textebenen-Prüfung: das PDF kommt von beliebigen Dritten.
+const OCR_PRUEF_MAX_BYTES = 8 * 1024 * 1024;   // dekomprimierter Inhalt je Dokument
+const OCR_PRUEF_MAX_FORM_TIEFE = 4;
+
+/** Inhalt eines Streams als latin1-Text (Operatoren sind ASCII); null, wenn nicht lesbar. */
+function streamText(stream) {
+  try {
+    const bytes = stream instanceof PDFRawStream ? decodePDFRawStream(stream).decode() : stream.getContents();
+    return Buffer.from(bytes).toString('latin1');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Zählt in einem Content-Stream Textausgaben (Tj, TJ, ', ") getrennt nach
+ * sichtbar und unsichtbar (Render-Modus 3 = unsichtbar, 7 = nur Clipping).
+ * Zeichenketten, Hex-Strings, Dictionaries und Inline-Bilder werden
+ * übersprungen, damit ihr Inhalt nicht als Operator gelesen wird. Der
+ * Render-Modus gehört zum Grafikzustand und folgt q/Q.
+ */
+export function zaehleTextausgaben(inhalt, zaehler = { sichtbar: 0, unsichtbar: 0 }, startModus = 0) {
+  const stapel = [];
+  let modus = startModus;
+  let letzteZahl = null;
+  const n = inhalt.length;
+  let i = 0;
+  while (i < n) {
+    const c = inhalt[i];
+    if (c === '(') {            // Literal-String mit Klammer-Verschachtelung und Escapes
+      let tiefe = 1; i++;
+      while (i < n && tiefe > 0) {
+        const z = inhalt[i];
+        if (z === '\\') i++;
+        else if (z === '(') tiefe++;
+        else if (z === ')') tiefe--;
+        i++;
+      }
+      letzteZahl = null; continue;
+    }
+    if (c === '<') {            // Hex-String oder Dictionary
+      if (inhalt[i + 1] === '<') { i += 2; continue; }
+      const ende = inhalt.indexOf('>', i + 1);
+      i = ende < 0 ? n : ende + 1; letzteZahl = null; continue;
+    }
+    if (c === '%') {            // Kommentar bis Zeilenende
+      while (i < n && inhalt[i] !== '\n' && inhalt[i] !== '\r') i++;
+      continue;
+    }
+    if (/[\s\[\]>{}\/]/.test(c)) {
+      if (c === '/') {          // Name überspringen
+        i++;
+        while (i < n && !/[\s\[\]()<>{}\/%]/.test(inhalt[i])) i++;
+        letzteZahl = null; continue;
+      }
+      i++; continue;
+    }
+    let j = i;
+    while (j < n && !/[\s\[\]()<>{}\/%]/.test(inhalt[j])) j++;
+    const tok = inhalt.slice(i, j);
+    i = j;
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(tok)) { letzteZahl = Number(tok); continue; }
+    switch (tok) {
+      case 'q': stapel.push(modus); break;
+      case 'Q': if (stapel.length) modus = stapel.pop(); break;
+      case 'Tr': if (letzteZahl != null) modus = letzteZahl; break;
+      case 'Tj': case 'TJ': case "'": case '"':
+        if (modus === 3 || modus === 7) zaehler.unsichtbar++; else zaehler.sichtbar++;
+        break;
+      case 'BI': {               // Inline-Bild: Binärdaten bis „EI“ überspringen
+        const ende = inhalt.indexOf('EI', inhalt.indexOf('ID', i));
+        i = ende < 0 ? n : ende + 2;
+        break;
+      }
+      default: break;
+    }
+    letzteZahl = null;
+  }
+  return zaehler;
+}
+
+/**
+ * Ist das PDF ein Scan mit nachträglicher OCR-Ebene? Ja, wenn es unsichtbaren
+ * Text enthält und keinen sichtbaren: dann steckt alles Lesbare im Bild, und die
+ * Textebene ist nur das (oft fehlerhafte) OCR-Ergebnis. Digitale PDFs mit
+ * sichtbarem Text gelten nie als Scan, auch wenn sie zusätzlich unsichtbaren
+ * Text tragen: Das Entfernen der Textebene nähme ihnen echten Inhalt.
+ *
+ * Geprüft werden die Seiteninhalte und die darin verwendeten Form-XObjects
+ * (manche OCR-Werkzeuge legen die Textebene dort ab). Im Zweifel (nicht
+ * lesbar, Grenze erreicht) lautet die Antwort „nein“: dann bleibt alles wie bisher.
+ *
+ * @param {Buffer} pdfBuffer
+ * @returns {Promise<boolean>}
+ */
+export async function istScanMitOcrEbene(pdfBuffer) {
+  try {
+    const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false, ignoreEncryption: true });
+    const zaehler = { sichtbar: 0, unsichtbar: 0 };
+    let bytes = 0;
+    const gesehen = new Set();
+    const pruefeStream = (stream) => {
+      const text = streamText(stream);
+      if (text == null) return;
+      bytes += text.length;
+      if (bytes > OCR_PRUEF_MAX_BYTES) throw new Error('Grenze');
+      zaehleTextausgaben(text, zaehler);
+    };
+    const pruefeForms = (resources, tiefe) => {
+      if (!(resources instanceof PDFDict) || tiefe > OCR_PRUEF_MAX_FORM_TIEFE) return;
+      const xo = resources.lookup(PDFName.of('XObject'));
+      if (!(xo instanceof PDFDict)) return;
+      for (const [, ref] of xo.entries()) {
+        const schluessel = String(ref);
+        if (gesehen.has(schluessel)) continue;
+        gesehen.add(schluessel);
+        const form = doc.context.lookup(ref);
+        if (!(form instanceof PDFRawStream) || form.dict.get(PDFName.of('Subtype')) !== PDFName.of('Form')) continue;
+        pruefeStream(form);
+        pruefeForms(form.dict.lookup(PDFName.of('Resources')), tiefe + 1);
+      }
+    };
+    for (const seite of doc.getPages()) {
+      const inhalt = seite.node.Contents();
+      const streams = inhalt instanceof PDFArray
+        ? inhalt.asArray().map((r) => doc.context.lookup(r))
+        : [inhalt];
+      for (const s of streams) if (s) pruefeStream(s);
+      pruefeForms(seite.node.Resources(), 0);
+      if (zaehler.sichtbar > 0) return false;
+    }
+    return zaehler.unsichtbar > 0 && zaehler.sichtbar === 0;
+  } catch {
+    return false;
   }
 }
 

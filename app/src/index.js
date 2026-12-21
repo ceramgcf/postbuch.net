@@ -29,6 +29,9 @@ import settingsRouter from './routes/settings.js';
 import settingsPublicRouter from './routes/settings-public.js';
 import webhooksRouter from './routes/webhooks.js';
 import { internGate } from './middleware/intern-gate.js';
+import { externGate } from './middleware/extern-gate.js';
+import zugangExternRouter from './routes/zugang-extern.js';
+import { starteZugangExternJob } from './jobs/zugang-extern-abgleich.js';
 import abrechnungsperiodeRouter from './routes/abrechnungsperiode.js';
 import personenRouter from './routes/personen.js';
 import importRouter, { raeumeArchivImportTempAuf } from './routes/import.js';
@@ -188,6 +191,11 @@ app.use(session({
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 Tage ab der letzten Nutzung
   },
 }));
+
+// Anfragen über den Cloudflare-Tunnel (nginx-Listener 8080): Kanal und
+// Absender gegenseitig prüfen, Access-Ausweis bei jeder Anfrage, Bindung an
+// die angemeldete Identität. Braucht die Sitzung, steht vor allen Routen.
+app.use(externGate);
 
 // Digital Asset Links — PWA-Link-Capturing auf Android Chrome
 // Dynamisch: nutzt req.protocol (via trust proxy 1 + X-Forwarded-Proto von Caddy)
@@ -352,6 +360,7 @@ app.use('/api/settings-public', settingsPublicRouter);
 // umbiegen — d. h. jedes PDF an einen fremden Host schicken.
 app.use('/api/settings', requireAdmin, settingsRouter);
 app.use('/api/menschen', requireAdmin, menschenRouter);
+app.use('/api/zugang-extern', requireAdmin, zugangExternRouter);
 app.use('/api/kostentraeger-profile', requireAdmin, kostentraegerProfileRouter);
 app.use('/api/backup', requireAdmin, backupRouter);
 // In-GUI-Updates: admin-only. Ein Update baut den gesamten Stack neu — das ist
@@ -374,6 +383,7 @@ app.use('/api/mcp-tokens', mcpTokensRouter);
 
 app.listen(PORT, () => {
   console.log(`Postbuch API running on port ${PORT}`);
+  starteZugangExternJob();
   // OneDrive Refresh Token niemals ablaufen lassen — nur wenn OneDrive auch
   // das aktive Backend ist, sonst warnt eine reine Nextcloud-Instanz für immer.
   getActiveBackend()

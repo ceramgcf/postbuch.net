@@ -37,6 +37,15 @@ Angelegt werden Zugänge unter ![Einstellungen-Symbol](icons/settings.svg) **Ein
 Person muss keinen Zugang haben: Kinder tauchen typischerweise als Person in
 Dokumenten auf, ohne sich jemals anmelden zu können.
 
+Optional lässt sich je Person ein **Geburtsdatum** über die Datumsauswahl
+eintragen. Die KI bekommt es bei der Analyse zusammen mit dem Namen genannt,
+damit sie es etwa auf Rezepten nicht als Bezugs- oder Rechnungsdatum übernimmt.
+Erkennt die KI trotzdem ein Rechnungs- oder Briefdatum, das am oder vor dem
+Geburtstag der Person liegt, verwirft postbuch.net es: Es nimmt stattdessen das
+Bezahl- bzw. Bezugsdatum oder lässt das Feld leer. Das Dokument landet dann zur
+Prüfung, und am Dokument steht, welches Feld korrigiert wurde. Ohne Eintrag
+entfallen Angabe und Prüfung.
+
 ![Einstellungen → Personen & Zugänge mit mehreren Personen und gemischten Rollen](screenshots/personen-zugaenge.png)
 
 ### Lesezugriff auf die eigenen Dokumente beschränken
@@ -193,9 +202,20 @@ alle, richtet der Administrator den Faktor bei der nächsten Anmeldung neu ein.
 Im Auslieferungszustand hört postbuch.net auf **Port 3420** und ist damit im
 lokalen Netz erreichbar, nicht aus dem Internet. Für HTTPS steht Caddy im
 Profil `caddy` bereit, mit automatischem Zertifikat über DuckDNS oder eine
-eigene Domain (siehe [Installation](installation.md)). Von unterwegs führt der
-empfohlene Weg über ein VPN ins Heimnetz, nicht über eine Portfreigabe – siehe
-[Zugriff von unterwegs](zugriff-von-unterwegs.md).
+eigene Domain (siehe [Installation](installation.md)). Eine Portfreigabe am
+Router ist nicht vorgesehen. Von unterwegs führt der empfohlene Weg über ein
+VPN ins Heimnetz – siehe [Zugriff von unterwegs](zugriff-von-unterwegs.md).
+
+Einzige vorgesehene Ausnahme ist der
+[Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) über einen Cloudflare
+Tunnel. Er öffnet keinen Port, stellt postbuch.net aber ins Internet; ein VPN
+bleibt der sicherere Weg. Dann gelten zwei Hürden: ein Einmal-Code von Cloudflare an eine freigegebene
+E-Mail-Adresse und die normale Anmeldung. postbuch.net prüft bei jeder Anfrage
+über den Tunnel selbst, dass die bestätigte Adresse zum angemeldeten Konto
+gehört. Der Tunnel erreicht nur die Weboberfläche, nicht App oder Datenbank;
+Einrichtungsseite, MCP-Schnittstelle und interne Pfade sind über ihn gesperrt.
+Änderungen am Zugang von außen und an den Freigaben verlangen dort zusätzlich
+das Adminpasswort.
 
 Ohne HTTPS fehlen drei Dinge gleichzeitig: die Installation als PWA, der
 Service-Worker und das `Secure`-Flag am Sitzungscookie. Eine dauerhaft
@@ -405,8 +425,9 @@ Daraus folgt, was jeder Betreiber wissen muss:
 
 Gegenmaßnahmen, in dieser Reihenfolge:
 
-1. Instanz im eigenen Netz oder hinter einem VPN betreiben, nicht offen im
-   Internet (siehe
+1. Instanz im eigenen Netz oder hinter einem VPN betreiben, nicht per
+   Portfreigabe offen im Internet. Wer den Zugang von außen nutzt, gibt nur
+   die Personen frei, die ihn brauchen (siehe
    [Was von außen erreichbar ist](#was-von-außen-erreichbar-ist)).
 2. Das Backup-Passwort so behandeln wie das Cloud-Passwort selbst.
 3. Bei OneDrive den App-Ordner verwenden oder ein eigenes Microsoft-Konto nur
@@ -461,10 +482,14 @@ Diese Punkte sind bewusst gewählt, nicht übersehen:
 - **Nicht für den offenen Betrieb im Internet gehärtet.** Auch mit
   [Zwei-Faktor-Anmeldung](#zwei-faktor-anmeldung) wird dringend davon
   abgeraten, die Instanz per Portfreigabe aus dem Internet erreichbar zu
-  machen; der Zugriff von unterwegs gehört hinter ein VPN.
-- **Keine Passkeys.** Der zweite Faktor ist ein Code aus einer
-  Authenticator-App; Passkeys bzw. Sicherheitsschlüssel (WebAuthn) werden nicht
-  unterstützt.
+  machen. Der Zugriff von unterwegs gehört hinter ein VPN oder, als bewusst
+  gewählte Ausnahme, hinter den
+  [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) mit Einmal-Code und
+  Anmeldung.
+- **Keine Passkeys.** Der zweite Faktor der Anmeldung bei postbuch.net ist ein
+  Code aus einer Authenticator-App; Passkeys bzw. Sicherheitsschlüssel
+  (WebAuthn) werden nicht unterstützt. Auch der Zugang von außen richtet bei
+  Cloudflare nur die Anmeldung per Einmal-Code ein.
 
 ---
 

@@ -2368,7 +2368,7 @@ router.get('/prompts-preview', async (req, res) => {
 
     // Aktive Menschen → Klassifikations-Prompt (wie in document-processor.js)
     const activePersons = await db.query(
-      `SELECT kurzname, anzeigename AS vollname, ist_tier, pkv, beihilfe, pkv_satz, beihilfe_satz, archiviert
+      `SELECT kurzname, anzeigename AS vollname, ist_tier, pkv, beihilfe, pkv_satz, beihilfe_satz, archiviert, geburtsdatum
          FROM postbuch.mensch
         WHERE archiviert = false
         ORDER BY kurzname`

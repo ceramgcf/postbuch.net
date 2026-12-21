@@ -5,8 +5,8 @@
  * Binarisierung (Integralbild) → @undecaf/zbar-wasm. Kein LLM, kein Upload,
  * kein Fremdaufruf.
  *
- * Bewusst ohne Inhalts-Logging: der QR-Inhalt eines Patientenportal-Links ist
- * faktisch ein Zugangstoken (siehe FEATURE_RECHNUNGSTEILE_UND_QRCODES.md,
+ * Bewusst ohne Inhalts-Logging: der QR-Inhalt eines Links (etwa ins
+ * Portal eines Abrechners) ist oft faktisch ein Zugangstoken (siehe FEATURE_RECHNUNGSTEILE_UND_QRCODES.md,
  * Abschnitt 4.7) und darf nie in appLog/Konsole landen — nur Anzahl und Typ
  * beim Aufrufer.
  *
@@ -187,17 +187,9 @@ function benenne(inhalt) {
     return { typ: 'girocode', name: 'GiroCode (Überweisung)' };
   }
   if (/^https?:\/\//i.test(inhalt)) {
-    let url;
-    try {
-      url = new URL(inhalt);
-    } catch {
-      return { typ: 'url', name: inhalt.slice(0, 60) };
-    }
-    const haystack = `${url.hostname}${url.pathname}`.toLowerCase();
-    if (/patient|arztrechnung|portal/.test(haystack)) {
-      return { typ: 'patientenportal', name: 'Patientenportal' };
-    }
-    return { typ: 'url', name: url.hostname };
+    // Neutral benannt: Aus der Adresse lässt sich nicht verlässlich ablesen,
+    // wohin ein Link führt. Die Oberfläche zeigt den Host ohnehin darunter.
+    return { typ: 'url', name: 'Weblink' };
   }
   return { typ: 'unbekannt', name: 'Unbekannt' };
 }

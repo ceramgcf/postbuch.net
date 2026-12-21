@@ -115,7 +115,7 @@ export function pruefePositionen(lesung, { gesamtbetrag = null, istTier = false 
   if (!istTier) {
     const ohneBegr = positionen.filter((p) => {
       const f = toNumeric(p?.faktor);
-      return f != null && f > FAKTOR_BEGRUENDUNGSPFLICHT && p?.ziffer && !String(p?.begruendung || '').trim();
+      return f != null && f > FAKTOR_BEGRUENDUNGSPFLICHT && p?.ziffer && !textOderNull(p?.begruendung);
     });
     if (ohneBegr.length) {
       befunde.push(`${ohneBegr.length} Position(en) mit Faktor über 2,3 ohne Begründung (Ziffer ${ohneBegr.slice(0, 8).map((p) => p.ziffer).join(', ')}${ohneBegr.length > 8 ? ', …' : ''}).`);
@@ -175,6 +175,14 @@ async function lese(refs, pdfBuffer, prompt, opts, settings, meta, kategorie) {
   return { lesung, befunde: pruefePositionen(lesung, opts.kontext), kosten, modell };
 }
 
+// Manche Modelle schreiben fehlende Angaben als Text „NULL“ statt JSON-null.
+const LEERWERT = /^(null|none|n\/a|-|–)$/i;
+function textOderNull(wert) {
+  if (wert == null) return null;
+  const text = String(wert).trim();
+  return text === '' || LEERWERT.test(text) ? null : wert;
+}
+
 export function normalisiere(lesung) {
   return (lesung?.einzelpositionen || [])
     .filter((p) => p && typeof p === 'object')
@@ -182,10 +190,10 @@ export function normalisiere(lesung) {
       behandlungsDatum: p.behandlungsDatum ?? null,
       ziffer: p.ziffer ?? null,
       leistung: p.leistung ?? null,
-      begruendung: p.begruendung ?? p.begründung ?? null,
+      begruendung: textOderNull(p.begruendung ?? p.begründung),
       faktor: p.faktor ?? null,
       betrag: p.betrag ?? null,
-      zusatzangaben: p.zusatzangaben ?? null,
+      zusatzangaben: textOderNull(p.zusatzangaben),
       // Nur Belegzeilen, die den Positionsbetrag ergeben, werden übernommen.
       belegzeilen: pruefeBelegzeilen(p) ? [] : (Array.isArray(p.belegzeilen) ? p.belegzeilen : [])
         .filter((z) => z && typeof z === 'object')

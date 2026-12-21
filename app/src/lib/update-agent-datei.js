@@ -93,7 +93,26 @@ export async function leseWindowsFirewall() {
   const status = await leseJson(path.join(UPDATE_DIR, 'firewall-status.json'));
   if (!status && !/microsoft/i.test(kernelVersion())) return null;
   const zeit = typeof status?.zeit === 'string' && Number.isFinite(Date.parse(status.zeit)) ? status.zeit : null;
-  return { aktiv: zeit && typeof status.aktiv === 'boolean' ? status.aktiv : null, zeit };
+  // Ältere Installer melden keine Ports; dann bleibt die Liste null.
+  const ports = Array.isArray(status?.ports)
+    ? status.ports.filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535).slice(0, 16)
+    : null;
+  return { aktiv: zeit && typeof status.aktiv === 'boolean' ? status.aktiv : null, zeit, ports };
+}
+
+/**
+ * Die Windows-Firewall kann nur der Installer ändern. Wird HTTPS danach in
+ * postbuch.net eingeschaltet, fehlt der HTTPS-Port in der Freigabe, und andere
+ * Geräte erreichen die Domain nicht. `fehlendePorts` nennt solche Ports; leer,
+ * wenn nichts fehlt oder es sich nicht feststellen lässt (ältere Installer).
+ */
+export function windowsFirewallMitLuecken(fw, httpsAktiv, httpsPort) {
+  if (!fw) return fw;
+  const fehlendePorts = fw.aktiv === true && Array.isArray(fw.ports) && httpsAktiv === true
+    && Number.isInteger(httpsPort) && !fw.ports.includes(httpsPort)
+    ? [httpsPort]
+    : [];
+  return { ...fw, fehlendePorts };
 }
 
 // ── Agent-Heartbeat ──────────────────────────────────────────────────────────
@@ -110,7 +129,7 @@ export async function leseWindowsFirewall() {
  *                    schreibbar:boolean, letzterLaufAm:string|null, version:number|null}>}
  */
 export async function leseAgentStatus() {
-  const leer = { vorhanden: false, modus: null, docker: null, schreibbar: false, letzterLaufAm: null, version: null, capabilities: [], lan: null, scannerProfilAktiv: null, embeddingProfilAktiv: null, freigaben: null, webBestaetigungBis: null, stack: null, duckdnsIp: null };
+  const leer = { vorhanden: false, modus: null, docker: null, schreibbar: false, letzterLaufAm: null, version: null, capabilities: [], lan: null, scannerProfilAktiv: null, embeddingProfilAktiv: null, tunnelProfilAktiv: null, freigaben: null, webBestaetigungBis: null, stack: null, duckdnsIp: null };
   const o = await leseJson(P.agent());
   if (!o) return leer;
 
@@ -147,6 +166,7 @@ export async function leseAgentStatus() {
     lan: leseLan(o.lan),
     scannerProfilAktiv: typeof o.scannerProfilAktiv === 'boolean' ? o.scannerProfilAktiv : null,
     embeddingProfilAktiv: typeof o.embeddingProfilAktiv === 'boolean' ? o.embeddingProfilAktiv : null,
+    tunnelProfilAktiv: typeof o.tunnelProfilAktiv === 'boolean' ? o.tunnelProfilAktiv : null,
     // Port-Freigaben aus der .env des Hosts (SCANNER_BIND/WEB_BIND): lan,
     // lokal oder anders (von Hand gesetzte Adresse).
     freigaben: leseFreigaben(o.freigaben),
@@ -164,11 +184,13 @@ export async function leseAgentStatus() {
 const CAPABILITIES = [
   'update', 'zielversion', 'netzwerk', 'module', 'embedding', 'port', 'freigabe',
   'postgres-umzug', 'lokalki', 'entfernen', 'stack', 'ablage', 'duckdns-schalter',
+  'tunnel',
 ];
 
 const STACK_DIENSTE = [
   'postbuch-postgres', 'postbuch-app', 'postbuch-web', 'postbuch-embedding',
   'postbuch-llm', 'postbuch-scanner', 'postbuch-cleaner', 'postbuch-caddy',
+  'postbuch-tunnel',
 ];
 const ZAHL = (v, max = Number.MAX_SAFE_INTEGER) => (Number.isSafeInteger(v) && v >= 0 && v <= max ? v : null);
 const KURZ = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
@@ -332,12 +354,20 @@ export async function schreibeAnforderung({ zielVersion, erwarteterSha256, angef
   return nonce;
 }
 
+/** Form des cloudflared-Startschlüssels (Base64). Agent prüft dieselbe Form. */
+export const TUNNEL_SECRET_RE = /^[A-Za-z0-9+/=]{40,1024}$/;
+
 export async function schreibeHostAnforderung({ typ, wert, secret = '', pfad = '', angefordertVon }) {
-  const erlaubte = new Set(['netzwerk', 'module', 'port', 'duckdns', 'freigabe', 'ablage']);
+  const erlaubte = new Set(['netzwerk', 'module', 'port', 'duckdns', 'freigabe', 'ablage', 'tunnel']);
   if (!erlaubte.has(typ)) throw new Error('Unbekannter Hostauftrag.');
   const sauber = String(wert || '');
   const geheim = String(secret || '');
-  if (!/^[A-Za-z0-9.:/_-]{1,300}$/.test(sauber) || (geheim && !/^[A-Za-z0-9._-]{1,512}$/.test(geheim))) {
+  // Der Tunnel-Startschlüssel ist Base64 (mit + / =), alle übrigen
+  // Geheimnisse kommen ohne diese Zeichen aus.
+  const geheimRe = typ === 'tunnel' ? TUNNEL_SECRET_RE : /^[A-Za-z0-9._-]{1,512}$/;
+  if (typ === 'tunnel' && !['an', 'aus', 'entfernen'].includes(sauber)) throw new Error('Hostauftrag enthält ungültige Werte.');
+  if (typ === 'tunnel' && (sauber === 'an') !== !!geheim) throw new Error('Hostauftrag enthält ungültige Werte.');
+  if (!/^[A-Za-z0-9.:/_-]{1,300}$/.test(sauber) || (geheim && !geheimRe.test(geheim))) {
     throw new Error('Hostauftrag enthält ungültige Werte.');
   }
   // Ordnerpfad (Auftrag `ablage`): Freitext, deshalb Base64. Inhaltlich prüft

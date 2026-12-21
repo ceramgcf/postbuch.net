@@ -36,6 +36,7 @@ import * as discord from '../lib/discord.js';
 import * as llm from '../lib/llm.js';
 import * as pdf from '../lib/pdf.js';
 import { scanQrCodes } from '../lib/qr.js';
+import { uebernehmeGirocode } from '../lib/girocode.js';
 import {
   generateAndStoreEmbedding, fetchEmbeddingForExtractedData,
   activeSignature as aktuelleEmbeddingSignatur,
@@ -44,6 +45,7 @@ import { buildLxdClassificationPromptParts } from '../prompts/classification-lxd
 import { getAktiveTaxonomie, effektiveGruppe, istPflichtRechnung } from '../lib/taxonomie.js';
 import { leseArztrechnungPositionen } from './arztrechnung-positionen.js';
 import { ermittleInvalidierungsLage, wendeInvalidierungAn } from './rechnung-invalidierung.js';
+import { pruefeDatenGegenGeburtsdatum } from './datum-plausibilitaet.js';
 import { baueManuelleStruktur } from './manuelle-erfassung.js';
 import { pruefeFachblockStruktur, ordneFachblockZu, pruefeUndRepariere, fatalMeldung } from './extract-validator.js';
 import * as duplicateChecker from './duplicate-checker.js';
@@ -484,7 +486,7 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       }
 
       const activePersonsResult = await pool.query(
-        `SELECT kurzname, anzeigename AS vollname, ist_tier, pkv, beihilfe, pkv_satz, beihilfe_satz, archiviert
+        `SELECT kurzname, anzeigename AS vollname, ist_tier, pkv, beihilfe, pkv_satz, beihilfe_satz, archiviert, geburtsdatum
          FROM postbuch.mensch
          WHERE archiviert = false
          ORDER BY kurzname`
@@ -502,9 +504,11 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       //   • Wiederverarbeitung: nur wenn der Benutzer es ausdrücklich gewählt hat
       //     (input.textebeneEntfernen). Der Re-Download von OneDrive trägt die
       //     OCR-Ebene weiterhin, daher hier explizit anfordern.
-      // Normale Pipeline ohne Scanner (Watcher, manuelle Uploads): Textebene bleibt
-      // IMMER erhalten. Speicher-Pfad (Phasen 5/7/8/9) nutzt ohnehin pdfOriginal mit
-      // Textebene für die Volltextsuche.
+      // Darüber hinaus erkennt lib/llm.js einen Scan mit nachträglicher OCR-Ebene
+      // (nur unsichtbarer Text) bei jedem Eingang selbst und schickt ihn ohne diese
+      // Ebene. Digitale PDFs mit sichtbarem Text behalten ihre Textebene immer.
+      // Speicher-Pfad (Phasen 5/7/8/9) nutzt ohnehin pdfOriginal mit Textebene für
+      // die Volltextsuche.
       //
       // AUSGEFÜHRT wird das Strippen seit 1.7.0 in lib/llm.js, nicht hier: ob es
       // erlaubt ist, hängt vom Provider des jeweiligen Kettenglieds ab. Ein
@@ -613,6 +617,16 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       });
     extractedData = pruefung.data;
     validierung = pruefung;
+    // Datum am oder vor dem Geburtstag der Person ist sicher falsch (meist das
+    // Geburtsdatum aus dem Personenfeld eines Vordrucks): ersetzen oder leeren,
+    // das Dokument geht dann in die Prüfung. Beim Resume schon im Erstlauf erledigt.
+    if (!manuell && !isResume) {
+      const datumsReparaturen = await pruefeDatenGegenGeburtsdatum(extractedData);
+      if (datumsReparaturen.length) {
+        pruefung.reparaturen = [...(pruefung.reparaturen || []), ...datumsReparaturen];
+        pruefung.repariert = true;
+      }
+    }
     // Ohne Datum oder Absender lässt die KI den Namensvorschlag oft weg oder
     // füllt ihn mit Platzhaltern; dann trägt der Name Datum, Kontakt und Betreff.
     if (!manuell && extractedData?.postbuch) {
@@ -1279,6 +1293,14 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       appLog('WARN', 'doc-processor', `QR-Scan fehlgeschlagen: ${e.message}`, { entity: 'postbuch', entityId: finalPostID });
     }
     endPhase('QR-Codes');
+
+    // Genau ein GiroCode auf einer Rechnung: Überweisungsdaten aus dem Code
+    // statt aus dem gedruckten Text. Vor dem Postbuch-Insert, damit auch die
+    // gespeicherten KI-Metadaten den übernommenen Stand zeigen.
+    const girocodeFelder = uebernehmeGirocode(extractedData, zielRechnungstabelle, qrCodes);
+    if (girocodeFelder.length > 0) {
+      appLog('INFO', 'doc-processor', `GiroCode übernommen: ${girocodeFelder.join(', ')}`, { entity: 'postbuch', entityId: finalPostID });
+    }
 
     // Auch die Neuanlage ist eine einzige DB-Transaktion, damit ein Fehler
     // mitten im Detail-Insert keine Teilzeilen hinterlässt.

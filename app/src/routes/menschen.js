@@ -22,12 +22,38 @@ import { getGesamteTaxonomie } from '../lib/taxonomie.js';
 import { GEMEINSAM_ORDNER } from '../service/storage-setup.js';
 import { raeumeAblageNachLoeschung, benennePersonenordnerUm } from '../service/ablage-sollort.js';
 import { entferne as entferneZweitenFaktor, menschenMitFaktor } from '../service/zweiter-faktor.js';
+import { normalisiereEmail } from '../service/zugang-extern.js';
+import { stosseAbgleichAn } from '../jobs/zugang-extern-abgleich.js';
+import { verlangeStepUp } from '../middleware/step-up.js';
 
 const router = Router();
 const NAME_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ROLLEN = new Set(['vollzugriff', 'lesezugriff']);
 const LESEBEREICHE = new Set(['alle', 'eigene']);
+
+/**
+ * E-Mail, mit der dieser Datensatz von außen hinein darf ('' = gar nicht).
+ * Funktioniert für DB-Zeilen (alt) und normalisierte Daten (neu).
+ */
+function aussenEmail(m) {
+  if (!m) return '';
+  const zugang = m.zugangExtern ?? m.zugang_extern;
+  const archiviert = m.archiviert;
+  return zugang && m.loginfaehig && m.aktiv && !archiviert ? normalisiereEmail(m.email) : '';
+}
+
+/**
+ * Über den Tunnel darf die Außenliste nur nach erneuter Passwortabfrage
+ * erweitert oder umgeschrieben werden. Einschränken (Zugang weg, Person
+ * deaktiviert) geht ohne.
+ */
+function stepUpFuerAussenliste(req, res, alt, neu) {
+  const vorher = aussenEmail(alt);
+  const nachher = aussenEmail(neu);
+  if (!req.kanalExtern || !nachher || nachher === vorher) return true;
+  return verlangeStepUp(req, res);
+}
 
 /**
  * Der Kurzname ist bei Personenablage zugleich Ordnername auf erster Ebene.
@@ -110,16 +136,34 @@ function normalisiere(body, alt = null) {
     }
     breBetrag = Math.round(breBetrag * 100) / 100;
   }
+  const geburtsdatumRoh = body.geburtsdatum === undefined ? alt?.geburtsdatum : body.geburtsdatum;
+  let geburtsdatum = null;
+  if (geburtsdatumRoh != null && geburtsdatumRoh !== '') {
+    geburtsdatum = String(geburtsdatumRoh).slice(0, 10);
+    const d = new Date(`${geburtsdatum}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(geburtsdatum) || Number.isNaN(d.getTime())
+      || d.toISOString().slice(0, 10) !== geburtsdatum || geburtsdatum < '1900-01-01'
+      || d.getTime() > Date.now()) {
+      throw new Error('Geburtsdatum ist ungültig.');
+    }
+  }
   const breAbschlag = prozentsatz(body.bre_abschlag === undefined ? alt?.bre_abschlag : body.bre_abschlag, 'Abschlag');
   const breUeberwachen = Boolean(body.bre_ueberwachen ?? alt?.bre_ueberwachen ?? false)
     && Boolean(pkv) && !istTier;
   if (breUeberwachen && breBetrag == null) {
     throw new Error('Zum Überwachen der Beitragsrückerstattung ist ihre Höhe erforderlich.');
   }
+  const email = body.email === undefined ? alt?.email ?? null : (String(body.email || '').trim() || null);
+  if (email && email.length > 320) throw new Error('E-Mail-Adresse ist zu lang.');
+  const zugangExtern = Boolean(body.zugang_extern ?? alt?.zugang_extern ?? false);
+  if (zugangExtern && !normalisiereEmail(email)) {
+    throw new Error('Für den Zugang von außen ist eine gültige E-Mail-Adresse nötig.');
+  }
   return {
     kurzname,
     anzeigename,
-    email: body.email === undefined ? alt?.email ?? null : (String(body.email || '').trim() || null),
+    email,
+    zugangExtern,
     aktiv: body.aktiv ?? alt?.aktiv ?? true,
     archiviert: body.archiviert ?? alt?.archiviert ?? false,
     pkv,
@@ -135,16 +179,17 @@ function normalisiere(body, alt = null) {
     breUeberwachen,
     breBetrag,
     breAbschlag,
+    geburtsdatum,
   };
 }
 
 router.get('/', async (_req, res) => {
   try {
     const r = await query(`
-      SELECT m.id, m.kurzname, m.anmeldename, m.anzeigename, m.email,
+      SELECT m.id, m.kurzname, m.anmeldename, m.anzeigename, m.email, m.zugang_extern,
              m.loginfaehig, m.rolle, m.lesebereich, m.aktiv, m.archiviert, m.ist_tier, m.pkv, m.beihilfe,
              m.pkv_satz, m.beihilfe_satz, m.farbe, m.created_at, m.updated_at,
-             m.bre_ueberwachen, m.bre_betrag, m.bre_abschlag,
+             m.bre_ueberwachen, m.bre_betrag, m.bre_abschlag, m.geburtsdatum,
              (SELECT count(*)::int FROM postbuch.arztrechnung WHERE behandelte_person=m.kurzname) AS arz_count,
              (SELECT count(*)::int FROM postbuch.arztbericht WHERE behandelte_person=m.kurzname) AS ab_count,
              (SELECT count(*)::int FROM postbuch.erstattungsbescheid_einzelposition WHERE behandelte_person=m.kurzname) AS eb_count,
@@ -186,6 +231,7 @@ router.post('/', async (req, res) => {
   if (daten.loginfaehig && (!passwort || String(passwort).length < 6)) {
     return fehler(res, 400, 'Für einen Login ist ein Passwort mit mindestens 6 Zeichen erforderlich.');
   }
+  if (!stepUpFuerAussenliste(req, res, null, daten)) return;
   const client = await getClient();
   try {
     await client.query('BEGIN');
@@ -199,15 +245,16 @@ router.post('/', async (req, res) => {
       `INSERT INTO postbuch.mensch
         (kurzname, anmeldename, anzeigename, email, loginfaehig, password_hash, rolle,
          aktiv, archiviert, ist_tier, pkv, beihilfe, pkv_satz, beihilfe_satz, farbe, lesebereich,
-         bre_ueberwachen, bre_betrag, bre_abschlag)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+         bre_ueberwachen, bre_betrag, bre_abschlag, geburtsdatum, zugang_extern)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
        RETURNING id`,
       [daten.kurzname, daten.loginfaehig ? daten.anmeldename : null, daten.anzeigename,
         daten.email, daten.loginfaehig, passwordHash, daten.loginfaehig ? daten.rolle : null,
         daten.aktiv, daten.archiviert, daten.istTier, daten.pkv, daten.beihilfe,
         daten.pkvSatz, daten.beihilfeSatz, daten.farbe,
         daten.loginfaehig ? daten.lesebereich : 'alle',
-        daten.breUeberwachen, daten.breBetrag, daten.breAbschlag],
+        daten.breUeberwachen, daten.breBetrag, daten.breAbschlag, daten.geburtsdatum,
+        daten.zugangExtern],
     );
     const id = m.rows[0].id;
     await ensureMenschCollectingPeriods(client, {
@@ -219,9 +266,13 @@ router.post('/', async (req, res) => {
     });
     await client.query('COMMIT');
     appLog('INFO', 'mensch', 'Mensch angelegt', { entity: 'mensch', entityId: id });
+    if (aussenEmail(daten)) stosseAbgleichAn();
     res.status(201).json({ id });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
+    if (err.code === '23505' && err.constraint === 'mensch_zugang_extern_email_uk') {
+      return fehler(res, 409, 'Diese E-Mail-Adresse hat schon eine andere Person für den Zugang von außen.');
+    }
     if (err.code === '23505') return fehler(res, 409, 'Kurz- oder Anmeldename ist bereits vergeben.');
     console.error('[menschen] Anlegen:', err);
     res.status(500).json({ error: 'Mensch konnte nicht angelegt werden.' });
@@ -239,6 +290,8 @@ router.patch('/:id', async (req, res) => {
     try { daten = normalisiere(req.body || {}, alt); } catch (err) {
       await client.query('ROLLBACK'); return fehler(res, 400, err.message);
     }
+    if (!stepUpFuerAussenliste(req, res, alt, daten)) { await client.query('ROLLBACK'); return; }
+    const aussenlisteGeaendert = aussenEmail(alt) !== aussenEmail(daten);
     const loginRename = daten.loginfaehig && alt.anmeldename && daten.anmeldename !== alt.anmeldename;
     if (loginRename && !String(alt.password_hash || '').startsWith('scrypt$') && !req.body?.password) {
       await client.query('ROLLBACK');
@@ -307,7 +360,7 @@ router.patch('/:id', async (req, res) => {
       `UPDATE postbuch.mensch SET kurzname=$2,anzeigename=$3,email=$4,aktiv=$5,
        archiviert=$6,ist_tier=$7,pkv=$8,beihilfe=$9,pkv_satz=$10,beihilfe_satz=$11,farbe=$12,
        loginfaehig=$13,anmeldename=$14,password_hash=$15,rolle=$16,lesebereich=$17,
-       bre_ueberwachen=$18,bre_betrag=$19,bre_abschlag=$20,
+       bre_ueberwachen=$18,bre_betrag=$19,bre_abschlag=$20,geburtsdatum=$21,zugang_extern=$22,
        -- Eingeschränkte Nutzer erhalten keine Pushes; alte Abos verfallen.
        webpush_subscriptions = CASE WHEN $17 = 'eigene' THEN '[]'::jsonb ELSE webpush_subscriptions END,
        updated_at=now() WHERE id=$1`,
@@ -315,9 +368,11 @@ router.patch('/:id', async (req, res) => {
         daten.archiviert, daten.istTier, daten.pkv, daten.beihilfe, daten.pkvSatz,
         daten.beihilfeSatz, daten.farbe, daten.loginfaehig, daten.anmeldename,
         passwordHash, daten.rolle, daten.lesebereich,
-        daten.breUeberwachen, daten.breBetrag, daten.breAbschlag],
+        daten.breUeberwachen, daten.breBetrag, daten.breAbschlag, daten.geburtsdatum,
+        daten.zugangExtern],
     );
     await client.query('COMMIT');
+    if (aussenlisteGeaendert) stosseAbgleichAn();
     appLog('INFO', 'mensch', 'Mensch aktualisiert', { entity: 'mensch', entityId: alt.id });
     if (abgewaehlt.length) {
       const geloeschtText = geloeschtePerioden.length
@@ -334,6 +389,9 @@ router.patch('/:id', async (req, res) => {
     }
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
+    if (err.code === '23505' && err.constraint === 'mensch_zugang_extern_email_uk') {
+      return fehler(res, 409, 'Diese E-Mail-Adresse hat schon eine andere Person für den Zugang von außen.');
+    }
     if (err.code === '23505') return fehler(res, 409, 'Kurz- oder Anmeldename ist bereits vergeben.');
     console.error('[menschen] Update:', err);
     res.status(500).json({ error: 'Mensch konnte nicht aktualisiert werden.' });
@@ -384,6 +442,7 @@ router.post('/:id/loeschen', async (req, res) => {
     });
     const jobId = startePapierkorbLauf(papierkorb, zusammenfassung.kurzname,
       () => raeumeAblageNachLoeschung({ ...ablage, kurzname: zusammenfassung.kurzname }));
+    stosseAbgleichAn();
     res.json({ ok: true, ...zusammenfassung, jobId });
   } catch (err) {
     if (err instanceof LoeschFehler) return loeschFehler(res, err);
@@ -399,6 +458,7 @@ router.delete('/:id', async (req, res) => {
     const { zusammenfassung, ablage } = await loescheMensch({ id: req.params.id, modus: 'nur-frei', akteur: req.session?.username || 'admin' });
     raeumeAblageNachLoeschung({ ...ablage, kurzname: zusammenfassung.kurzname })
       .catch((err) => appLog('WARN', 'ablage', `Personenordner nicht aufgeräumt: ${err.message}`));
+    stosseAbgleichAn();
     res.json({ ok: true });
   } catch (err) {
     if (err instanceof LoeschFehler) return loeschFehler(res, err);

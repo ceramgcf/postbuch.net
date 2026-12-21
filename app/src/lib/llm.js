@@ -23,7 +23,7 @@ import {
   PRE_ANALYSIS_SYSTEM_PROMPT,
   PRE_ANALYSIS_USER_MESSAGE,
 } from '../prompts/pre-analysis.js';
-import { countPdfPages, stripTextLayer, extractTextLayer, renderPdfToImages, RASTER_MAX_SEITEN } from './pdf.js';
+import { countPdfPages, stripTextLayer, extractTextLayer, renderPdfToImages, istScanMitOcrEbene, RASTER_MAX_SEITEN } from './pdf.js';
 import { activeCacheTier, touchCacheMode } from './cache-mode.js';
 import { subscriptionFeatureUnlocked, callClaudeSubscription, isInsideAgentSubprocess } from './claude-subscription.js';
 import { getProvider, listProviders, BUILTIN_PROVIDER_IDS, kannPdfEmpfangen, permanentError, KEINE_CAPS, clampMaxTokens, MAX_TOKENS_NOTFALL, MAX_TOKENS_OHNE_GRENZE, grenzeAusAblehnung, istMaxTokensAblehnung } from './llm/registry.js';
@@ -647,10 +647,12 @@ export function parseJsonFromText(text, { erwartet = 'objekt' } = {}) {
  * enthält. Schickt man das an ein Text-only-Modell und extrahiert vorher Text,
  * kommt NICHTS heraus. Deshalb drei Zweige:
  *
- *   caps.pdf                          → wie bisher: strippen, wenn gewünscht
- *   sonst, caps.vision (openai-kompat.) → NEU: PDF→PNG rastern, wenn keine
- *                                        brauchbare Textebene da ist ODER der
- *                                        Nutzer sie ausdrücklich verwirft
+ *   caps.pdf                          → strippen, wenn gewünscht oder das PDF
+ *                                        ein Scan mit OCR-Ebene ist
+ *   sonst, caps.vision (openai-kompat.) → PDF→PNG rastern, wenn keine brauchbare
+ *                                        Textebene da ist, das PDF ein Scan mit
+ *                                        OCR-Ebene ist oder der Nutzer sie
+ *                                        ausdrücklich verwirft
  *   sonst (Text-only)                 → NIEMALS strippen; die OCR-Ebene ist
  *                                        das einzige verwertbare Signal
  *
@@ -673,8 +675,8 @@ export function parseJsonFromText(text, { erwartet = 'objekt' } = {}) {
  * `rasterMaxSeiten`. Beides aus einer Quelle, damit Render und
  * Warn-Log nie gegen verschiedene Zahlen laufen.
  */
-function makeDocPreparer(pdfOriginal, stripGewuenscht) {
-  const cache = {}; // 'pdf-stripped' | 'text'
+function makeDocPreparer(pdfOriginal, stripAusdruecklich) {
+  const cache = {}; // 'pdf-stripped' | 'text' | 'scan'
   // Bilder je effektivem Seitenlimit: steigt die Kette von einem Provider mit
   // 30 Seiten auf einen mit 4 ab, darf der zweite nicht den 30-Seiten-Satz aus
   // dem Cache bekommen — der läge über seinem Limit und seinem Kontextfenster.
@@ -687,9 +689,20 @@ function makeDocPreparer(pdfOriginal, stripGewuenscht) {
     return cache.text;
   }
 
+  // Generelle Regel: Ein Scan mit nachträglicher OCR-Ebene geht immer ohne
+  // diese Ebene an die KI, egal über welchen Eingang er kam. Die OCR ist oft
+  // fehlerhaft (fehlende Beträge, falsche Dokumentart), das Bild trägt alles.
+  // Ausdrücklich gewünscht (Scanner-Eingang, Wiederverarbeitung) gilt ohne Prüfung.
+  async function stripNoetig() {
+    if (stripAusdruecklich) return true;
+    if (cache.scan === undefined) cache.scan = await istScanMitOcrEbene(pdfOriginal);
+    return cache.scan;
+  }
+
   return async function prepare(provider) {
     const caps = provider?.caps || KEINE_CAPS;
     if (kannPdfEmpfangen(caps)) {
+      const stripGewuenscht = await stripNoetig();
       if (!stripGewuenscht) return { inputMode: 'pdf', pdf: pdfOriginal, text: null, bilder: null };
       if (cache['pdf-stripped'] === undefined) {
         try {
@@ -713,7 +726,7 @@ function makeDocPreparer(pdfOriginal, stripGewuenscht) {
       const maxSeiten = rasterSeitenImBudget(provider, provider.rasterMaxSeiten ?? RASTER_MAX_SEITEN);
       const text = await holeText();
       const textReichtNichtAus = (text || '').replace(/\s+/g, '').length < MIN_TEXT_CHARS;
-      if (stripGewuenscht || textReichtNichtAus) {
+      if (textReichtNichtAus || await stripNoetig()) {
         // Mehr Seiten als das Bildlimit: das Modell bekommt die ersten
         // maxSeiten Seiten als Bild und den erkannten Text aller übrigen
         // Seiten dazu – ein langes Dokument wird nie abgelehnt, und auch die

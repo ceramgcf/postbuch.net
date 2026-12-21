@@ -389,6 +389,40 @@ function Heimnetz-Wahl-Speichern {
     Set-Content -LiteralPath $HeimnetzWahl -Value $(if ($an) { 'an' } else { 'aus' }) -Encoding ASCII
 }
 
+# Freigegeben wird nur in privaten Netzwerken, nie in oeffentlichen oder
+# Domaenennetzen. Massgeblich sind die Netzwerke mit Standardgateway, also die,
+# ueber die andere Geraete diesen PC erreichen; virtuelle Adapter ohne Gateway
+# (Hyper-V, WSL) zaehlen nicht. Kein solches Netzwerk heisst: nicht privat.
+function Netze-Mit-Gateway {
+    $ErrorActionPreference = 'Continue'
+    return @(Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPv4DefaultGateway -or $_.IPv6DefaultGateway } |
+        ForEach-Object { Get-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue })
+}
+
+function Netz-Ist-Privat {
+    $netze = Netze-Mit-Gateway
+    if (-not $netze) { return $false }
+    return -not ($netze | Where-Object { "$($_.NetworkCategory)" -ne 'Private' })
+}
+
+function Netz-Privat-Pruefen {
+    if (Netz-Ist-Privat) { return $true }
+    $netze = Netze-Mit-Gateway
+    if (-not $netze) {
+        Hinweis 'Kein verbundenes Netzwerk gefunden. Die Netzwerkfreigabe bleibt aus.'
+        return $false
+    }
+    foreach ($n in ($netze | Where-Object { "$($_.NetworkCategory)" -ne 'Private' })) {
+        $art = switch ("$($n.NetworkCategory)") { 'Public' { 'oeffentlich' } 'DomainAuthenticated' { 'Domaenennetzwerk' } default { "$($n.NetworkCategory)" } }
+        Hinweis "Das Netzwerk '$($n.Name)' ($($n.InterfaceAlias)) ist in Windows als $art eingestuft."
+    }
+    Info 'postbuch.net gibt sich nur in privaten Netzwerken frei, nie in oeffentlichen. Die Netzwerkfreigabe bleibt aus.'
+    Info 'Ist es dein eigenes Netz: Einstellungen > Netzwerk und Internet > (Verbindung) > Netzwerkprofiltyp > Privates Netzwerk.'
+    Info 'Danach die Netzwerkfreigabe erneut einschalten.'
+    return $false
+}
+
 function Firewall-Regel {
     if (Get-Command Get-NetFirewallHyperVRule -ErrorAction SilentlyContinue) {
         Get-NetFirewallHyperVRule -ErrorAction Stop | Where-Object { $_.Name -eq $FwRegel }
@@ -408,6 +442,10 @@ function Firewall-Setzen {
     param($ports)
     if (-not (Get-Command New-NetFirewallHyperVRule -ErrorAction SilentlyContinue)) {
         Abbruch 'Die Hyper-V-Firewall ist auf diesem Windows nicht verfuegbar.'
+    }
+    # Letzte Sperre fuer jeden Weg hierher; die Aufrufer pruefen vorher mit Erklaerung.
+    if (-not (Netz-Ist-Privat)) {
+        Abbruch 'Netzwerkfreigabe nur in einem privaten Netzwerk, dieses PC-Netz ist nicht als privat eingestuft.'
     }
     $liste = @(
         if (-not $ports.WebLokal) { $ports.Web }
@@ -431,9 +469,14 @@ function Heimnetz-Zustimmung {
         Info 'Die Netzwerkfreigabe braucht Windows 11 ab Version 22H2. postbuch.net ist an diesem PC nutzbar.'
         return $false
     }
+    # Eine gespeicherte Zustimmung bleibt im oeffentlichen Netz gespeichert, gilt
+    # dort aber nicht; der Aufrufer entfernt dann die Regel.
     if (Test-Path -LiteralPath $HeimnetzWahl) {
-        return (Get-Content -LiteralPath $HeimnetzWahl -TotalCount 1) -eq 'an'
+        if ((Get-Content -LiteralPath $HeimnetzWahl -TotalCount 1) -ne 'an') { return $false }
+        return (Netz-Privat-Pruefen)
     }
+    # Nicht privat: gar nicht erst fragen und nichts speichern.
+    if (-not (Netz-Privat-Pruefen)) { return $false }
     Write-Host ''
     Info 'Netzwerkzugriff fuer postbuch.net'
     Info 'Mit der Freigabe koennen andere Geraete im Netzwerk die Anmeldeseite erreichen.'
@@ -478,7 +521,7 @@ function Port-Pruefen([int]$p, [string]$schalter) {
 # Ports der Instanz aus ihrer .env, sonst die Standards.
 function Instanz-Ports {
     $ErrorActionPreference = 'Continue'
-    $roh = & $WslExe -d $Instanz -u root -- sh -c "test -r /root/postbuch/.env || exit 2; grep -E '^(WEB_PORT|CADDY_HTTP_PORT|CADDY_HTTPS_PORT|WEB_BIND|COMPOSE_PROFILES)=' /root/postbuch/.env || exit 0"
+    $roh = & $WslExe -d $Instanz -u root -- sh -c "test -r /root/postbuch/.env || exit 2; grep -E '^(WEB_PORT|CADDY_HTTP_PORT|CADDY_HTTPS_PORT|WEB_BIND|COMPOSE_PROFILES|DUCKDNS_DOMAIN)=' /root/postbuch/.env || exit 0"
     if ($LASTEXITCODE -ne 0) { Abbruch 'Die Web-Ports der WSL-Instanz konnten nicht gelesen werden.' }
     $r = [ordered]@{ Web = 3420; Http = 80; Https = 443; WebLokal = $false; HttpsAktiv = $false }
     foreach ($z in @($roh)) {
@@ -486,7 +529,11 @@ function Instanz-Ports {
         elseif ("$z" -match '^CADDY_HTTP_PORT=(\d+)') { $r.Http = [int]$Matches[1] }
         elseif ("$z" -match '^CADDY_HTTPS_PORT=(\d+)') { $r.Https = [int]$Matches[1] }
         elseif ("$z" -match '^WEB_BIND=(.*)$') { $r.WebLokal = $Matches[1].Trim([char]39, [char]34) -in @('127.0.0.1', '::1', '[::1]') }
-        elseif ("$z" -match '^COMPOSE_PROFILES=(.*)$') { $r.HttpsAktiv = $Matches[1].Trim([char]39, [char]34).Split(',') -contains 'caddy' }
+        elseif ("$z" -match '^COMPOSE_PROFILES=(.*)$') { if ($Matches[1].Trim([char]39, [char]34).Split(',') -contains 'caddy') { $r.HttpsAktiv = $true } }
+        # install.sh und der Host-Agent starten Caddy mit --profile caddy auf der
+        # Befehlszeile; in COMPOSE_PROFILES steht es dann nicht. Massgeblich fuer
+        # HTTPS ist die eingetragene DuckDNS-Domain.
+        elseif ("$z" -match '^DUCKDNS_DOMAIN=(.*)$') { if ($Matches[1].Trim([char]39, [char]34).Trim()) { $r.HttpsAktiv = $true } }
     }
     return $r
 }
@@ -880,6 +927,11 @@ function Firewall-Status-Schreiben {
         $aktiv = [bool]($regel -and "$($regel.Enabled)" -eq 'True')
     }
     $status = @{ aktiv = $aktiv; zeit = [DateTime]::UtcNow.ToString('o') }
+    # Freigegebene Ports: Wird HTTPS spaeter in postbuch.net eingeschaltet, kann
+    # die App so melden, dass die Freigabe erneuert werden muss.
+    if ($aktiv) {
+        $status.ports = @($regel.LocalPorts | ForEach-Object { "$_" } | Where-Object { $_ -match '^\d{1,5}$' } | ForEach-Object { [int]$_ })
+    }
     $daten = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($status | ConvertTo-Json -Compress)))
     $schreiben = 'cd /root/postbuch/data/update && tmp=$(mktemp .firewall.XXXXXX) && printf %s ' + $daten +
         ' | base64 -d > $tmp && chmod 644 $tmp && mv -Tf -- $tmp firewall-status.json'
@@ -893,6 +945,7 @@ function Netzwerkfreigabe-Aendern([string]$wahl) {
     if (-not (Installation-Vorhanden)) { Abbruch 'postbuch.net ist in WSL noch nicht eingerichtet.' }
     try {
         if ($wahl -eq 'an') {
+            if (-not (Netz-Privat-Pruefen)) { Abbruch 'Netzwerkfreigabe nur in einem privaten Netzwerk.' }
             if (-not (Heimnetz-Einrichten)) { Abbruch 'Die Windows-Netzwerkeinstellung erlaubt die Freigabe nicht.' }
             Wachhalten-Einrichten
             Firewall-Setzen (Instanz-Ports)

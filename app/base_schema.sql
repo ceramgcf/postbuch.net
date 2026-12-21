@@ -750,6 +750,10 @@ END $$;
 -- Nur mit Rolle lesezugriff sinnvoll; routes/menschen.js setzt sonst 'alle'.
 ALTER TABLE postbuch.mensch
   ADD COLUMN IF NOT EXISTS lesebereich text NOT NULL DEFAULT 'alle';
+-- Optionales Geburtsdatum: steht im Klassifikations-Prompt hinter dem Namen,
+-- damit die KI es nicht als Bezugsdatum (z. B. auf Rezepten) übernimmt.
+ALTER TABLE postbuch.mensch
+  ADD COLUMN IF NOT EXISTS geburtsdatum date;
 
 DO $$
 BEGIN
@@ -758,6 +762,27 @@ BEGIN
     lesebereich = 'alle' OR (lesebereich = 'eigene' AND rolle = 'lesezugriff')
   );
 END $$;
+
+-- Zugang von außen (Cloudflare Access): Die E-Mail ist die Adresse, an die
+-- Cloudflare den Einmal-Code schickt; die App prüft bei jeder Anfrage über den
+-- Tunnel, dass sie zur angemeldeten Person passt. Anmeldefähig, aktiv und
+-- nicht archiviert wird zur Laufzeit geprüft, nicht hier: sonst scheiterte
+-- jedes Deaktivieren am Constraint.
+ALTER TABLE postbuch.mensch
+  ADD COLUMN IF NOT EXISTS zugang_extern boolean NOT NULL DEFAULT false;
+
+DO $$
+BEGIN
+  ALTER TABLE postbuch.mensch DROP CONSTRAINT IF EXISTS mensch_zugang_extern_ck;
+  ALTER TABLE postbuch.mensch ADD CONSTRAINT mensch_zugang_extern_ck CHECK (
+    NOT zugang_extern OR (email IS NOT NULL AND btrim(email) <> '')
+  );
+END $$;
+
+-- Eine freigegebene Adresse gehört genau einer Person (admin hat eine eigene
+-- Einstellung und darf dieselbe Adresse tragen).
+CREATE UNIQUE INDEX IF NOT EXISTS mensch_zugang_extern_email_uk
+  ON postbuch.mensch (lower(btrim(email))) WHERE zugang_extern;
 
 -- Saldo (keine FK-Abhängigkeiten)
 
@@ -1127,6 +1152,20 @@ CREATE TABLE IF NOT EXISTS postbuch.erstattungsbescheid_einzelposition (
 -- Offene Zuordnungsdialoge und Rückgängig-Aktionen referenzieren diese Nummer.
 ALTER TABLE postbuch.erstattungsbescheid
     ADD COLUMN IF NOT EXISTS letzte_manuelle_positionsnummer integer NOT NULL DEFAULT 0;
+
+-- Abgelehnte Rechnungsvorschläge (service/bescheid-vorschlaege.js): Diese
+-- Rechnung wird der Position nicht mehr vorgeschlagen. Verschwindet mit der
+-- Position.
+CREATE TABLE IF NOT EXISTS postbuch.bescheid_vorschlag_abgelehnt (
+    eb_postid character varying(7) NOT NULL,
+    subid integer NOT NULL,
+    arz_postid character varying(7) NOT NULL,
+    abgelehnt_am timestamp with time zone NOT NULL DEFAULT now(),
+    abgelehnt_von text,
+    PRIMARY KEY (eb_postid, subid, arz_postid),
+    FOREIGN KEY (eb_postid, subid)
+        REFERENCES postbuch.erstattungsbescheid_einzelposition (postid, subid) ON DELETE CASCADE
+);
 
 -- Erstattungsbescheid-Kürzung (abhängig von erstattungsbescheid_einzelposition + arztrechnung_einzelposition)
 

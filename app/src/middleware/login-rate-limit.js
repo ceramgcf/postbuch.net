@@ -31,7 +31,10 @@ const attempts = new Map();
 
 function keyOf(req) {
   const user = String(req.loginAttemptIdentity ?? req.body?.username ?? '').trim().toLowerCase();
-  return `${req.ip}|${user}`;
+  // Über den Tunnel kommen alle Anfragen von derselben cloudflared-IP; dort
+  // trägt die bei Cloudflare bestätigte E-Mail den Absender-Anteil.
+  const absender = req.kanalExtern ? `extern:${req.externEmail ?? ''}` : req.ip;
+  return `${absender}|${user}`;
 }
 
 /** Entfernt abgelaufene Einträge (verhindert unbegrenztes Wachstum). */

@@ -24,23 +24,66 @@ function parseJson(text) {
   try { return text ? JSON.parse(text) : null; } catch { return null; }
 }
 
+// ── Zugang von außen ────────────────────────────────────────────────────────
+// Kommt eine heikle Änderung über den Cloudflare-Tunnel, verlangt die App das
+// Adminpasswort erneut (Antwort 401 mit `stepUp`). Der Dialog dafür meldet
+// sich hier an (StepUpDialog); die Anfrage wird dann mit dem Passwort im
+// Header `X-Postbuch-Passwort` wiederholt. Das Passwort bleibt nirgends liegen.
+let stepUpHandler = null;
+export function setzeStepUpHandler(fn) {
+  stepUpHandler = fn;
+  return () => { if (stepUpHandler === fn) stepUpHandler = null; };
+}
+
+/**
+ * Antworten des Gates für Anfragen über den Tunnel: abgelaufener
+ * Cloudflare-Ausweis ⇒ Seite neu laden (Cloudflare fragt nach dem Code),
+ * Ausweis passt nicht mehr zur Anmeldung ⇒ neu anmelden.
+ */
+function externReaktion(status, payload) {
+  if (status !== 401) return false;
+  if (payload?.code === 'access_abgelaufen') { window.location.reload(); return true; }
+  if (payload?.code === 'extern_bindung') { window.location.href = '/login'; return true; }
+  return false;
+}
+
 async function request(path, options = {}) {
   const { noRedirect, ...fetchOptions } = options;
-  const res = await fetch(`${BASE}${path}`, {
+  const senden = (zusatzHeader = {}) => fetch(`${BASE}${path}`, {
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...fetchOptions.headers },
     ...fetchOptions,
+    headers: { 'Content-Type': 'application/json', ...fetchOptions.headers, ...zusatzHeader },
     // API-Antworten und insbesondere Redirects dürfen Updates/Rollbacks nie
     // im persistenten HTTP-Cache des Browserprofils überleben.
     cache: 'no-store',
   });
+  let res = await senden();
+  let text = res.ok ? null : await res.text().catch(() => '');
+  let payload = res.ok ? null : parseJson(text);
+
+  // Passwortabfrage über den Tunnel: bis zu drei Versuche, dann aufgeben.
+  for (let versuch = 0; res.status === 401 && payload?.stepUp && stepUpHandler && versuch < 3; versuch += 1) {
+    const passwort = await stepUpHandler({ fehler: versuch > 0 ? payload?.error : null });
+    if (!passwort) {
+      const err = new Error('Abgebrochen: Adminpasswort nicht bestätigt.');
+      err.status = 401; err.payload = payload; err.abgebrochen = true;
+      throw err;
+    }
+    res = await senden({ 'X-Postbuch-Passwort': encodeURIComponent(passwort) });
+    text = res.ok ? null : await res.text().catch(() => '');
+    payload = res.ok ? null : parseJson(text);
+  }
+
   if (!res.ok) {
+    if (externReaktion(res.status, payload)) {
+      const err = new Error('Anmeldung bei Cloudflare abgelaufen.');
+      err.status = res.status; err.payload = payload;
+      throw err;
+    }
     // Only redirect if not already on login-related path and noRedirect not set
-    if (res.status === 401 && !noRedirect && !path.startsWith('/auth/')) {
+    if (res.status === 401 && !noRedirect && !path.startsWith('/auth/') && !payload?.stepUp) {
       window.location.href = '/login';
     }
-    const text = await res.text().catch(() => '');
-    const payload = parseJson(text);
 
     // Status und geparster Body am Error: der Login braucht `verbleibendeVersuche`
     // bzw. `retryAfterSec` aus der Antwort, nicht nur den Meldungstext.
@@ -183,6 +226,28 @@ export const api = {
     setErstattungZuordnung: (postid, subid, arzPostid, restoreKuerzungenArzSubid) => request(`/postbuch/${postid}/erstattung/${subid}/zuordnung`, {
       method: 'PATCH',
       body: JSON.stringify({ arz_postid: arzPostid, restore_kuerzungen_arz_subid: restoreKuerzungenArzSubid ?? undefined }),
+    }),
+    /** Treffervorschläge eines Bescheids übernehmen. zuordnungen: [{ subid, arz_postid }] */
+    uebernehmeVorschlaege: (postid, zuordnungen) => request(`/postbuch/${postid}/erstattung/vorschlaege/uebernehmen`, {
+      method: 'POST',
+      body: JSON.stringify({ zuordnungen }),
+    }),
+    /** Vorschläge ablehnen. zuordnungen: [{ subid, arz_postid }] */
+    lehneVorschlaegeAb: (postid, zuordnungen) => request(`/postbuch/${postid}/erstattung/vorschlaege/ablehnen`, {
+      method: 'POST',
+      body: JSON.stringify({ zuordnungen }),
+    }),
+    /** Ablehnung aufheben, die Rechnungen werden wieder vorgeschlagen. */
+    nimmAblehnungZurueck: (postid, zuordnungen) => request(`/postbuch/${postid}/erstattung/vorschlaege/ablehnung-zuruecknehmen`, {
+      method: 'POST',
+      body: JSON.stringify({ zuordnungen }),
+    }),
+    /** Bescheide mit offenen Rechnungsvorschlägen (Dashboard). */
+    bescheidVorschlaege: () => request('/postbuch/bescheid-vorschlaege'),
+    /** Übernahme zurücknehmen. uebernahme: Antwort von uebernehmeVorschlaege */
+    nimmUebernahmeZurueck: (postid, uebernahme) => request(`/postbuch/${postid}/erstattung/vorschlaege/zuruecknehmen`, {
+      method: 'POST',
+      body: JSON.stringify({ zuordnungen: uebernahme.zuordnungen, neue_perioden: uebernahme.neue_perioden }),
     }),
     /** Neue Kürzung unter einer EBP anlegen. data: { kuerzungsbetrag, begruendung?, arz_subid? } */
     addKuerzung: (postid, subid, data) => request(`/postbuch/${postid}/erstattung/${subid}/kuerzung`, {
@@ -546,6 +611,17 @@ export const api = {
     }),
   },
   // Fachliche Person und App-Zugang werden gemeinsam als „Mensch" verwaltet.
+  zugangExtern: {
+    status: () => request('/zugang-extern'),
+    tokenPruefen: (token) => request('/zugang-extern/token-pruefen', { method: 'POST', body: JSON.stringify({ token }) }),
+    einrichten: (data) => request('/zugang-extern/einrichten', { method: 'POST', body: JSON.stringify(data) }),
+    verbindungPruefen: () => request('/zugang-extern/verbindung-pruefen', { method: 'POST' }),
+    aus: () => request('/zugang-extern/aus', { method: 'POST' }),
+    an: () => request('/zugang-extern/an', { method: 'POST' }),
+    entfernen: (data) => request('/zugang-extern/entfernen', { method: 'POST', body: JSON.stringify(data || {}) }),
+    adminEmail: (email) => request('/zugang-extern/admin-email', { method: 'PUT', body: JSON.stringify({ email }) }),
+    abgleich: () => request('/zugang-extern/abgleich', { method: 'POST' }),
+  },
   menschen: {
     list: () => request('/menschen'),
     create: (data) => request('/menschen', { method: 'POST', body: JSON.stringify(data) }),

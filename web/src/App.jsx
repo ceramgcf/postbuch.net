@@ -6,6 +6,8 @@ import { EINRICHTUNG_GATE_QUERY_KEY } from '@/lib/einrichtung-gate';
 import { istSchlankeHilfe } from '@/lib/docs';
 import { useAuth } from '@/hooks/useAuth';
 import { AppShell } from '@/components/layout/AppShell';
+import StepUpDialog from '@/components/StepUpDialog';
+import { merkeSeite } from '@/lib/hilfe-zurueck';
 import { Spinner } from '@/components/ui/spinner';
 import { Logo } from '@/components/ui/Logo';
 import LoginPage from '@/pages/LoginPage';
@@ -42,6 +44,13 @@ import ScannerKalibrierungPage from '@/pages/ScannerKalibrierungPage';
 
 // Hilfe ohne App-Navigation: bei offener Einrichtung (übrige Seiten gesperrt)
 // und für Tabs, die ein Assistent über schlankeHilfeUrl() geöffnet hat.
+// Merkt die letzte Seite außerhalb der Hilfe für den Rücksprung aus der Hilfe.
+function SeitenMerker() {
+  const { pathname, search } = useLocation();
+  useEffect(() => { merkeSeite({ pathname, search }); }, [pathname, search]);
+  return null;
+}
+
 function SchlankeHilfe({ einrichtungOffen }) {
   return (
     <div className="flex h-screen flex-col bg-background">
@@ -171,6 +180,8 @@ export default function App() {
 
   return (
     <BrowserRouter>
+      <StepUpDialog />
+      <SeitenMerker />
       <Routes>
         <Route path="/login" element={
           authenticated ? <Navigate to="/" replace /> : <LoginPage />

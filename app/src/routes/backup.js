@@ -17,7 +17,6 @@
  */
 
 import express, { Router } from 'express';
-import { timingSafeEqual, createHash } from 'crypto';
 import { writeFile, unlink } from 'fs/promises';
 import { gunzip } from 'zlib';
 import { promisify } from 'util';
@@ -30,9 +29,11 @@ import { appVersion } from '../lib/app-version.js';
 import { systemOrdnerSicherstellen } from '../service/storage-setup.js';
 import { istNeuer } from '../lib/postbuch-feed.js';
 import { atomicPgRestore, adminRestoreCleanupSql } from '../lib/pg-restore.js';
+import { mitAngehaltenemHilfekorpus } from '../service/help-corpus.js';
 import { geheimeSettingsDerInstanz } from '../lib/geheime-settings.js';
 import { hostSettingsDerInstanz } from '../lib/host-settings.js';
 import { isEncryptedBackup } from '../lib/backup-crypto.js';
+import { pruefeAdminPasswort, antworteFehler } from '../middleware/step-up.js';
 import {
   verschluesselungsStatus, aktiviere, setzePasswort, deaktiviere,
   gespeichertesPasswort, restoreEntschluesseln, verschluesselungFuerRestore,
@@ -46,13 +47,6 @@ const MAX_DUMP_BYTES = 1024 * 1024 * 1024;
 let restoreLaeuft = false;
 
 const MIN_BACKUP_PASSWORT_LAENGE = 8;
-
-// Eigenständiges Rate-Limit für den Passwort-Reveal (Step-up): unabhängig von
-// der normalen Admin-Session, damit eine gekaperte Session nicht beliebig oft
-// gegen APP_PASSWORD raten kann.
-const REVEAL_WINDOW_MS = 5 * 60 * 1000;
-const REVEAL_MAX_ATTEMPTS = 10;
-const revealAttempts = new Map();
 
 // Eigenständiges Rate-Limit für Backup-Passwort-Versuche beim Upload-Restore —
 // unabhängig von der Admin-Session, damit der GCM-Auth-Tag nicht zum
@@ -77,10 +71,6 @@ function backupPasswortFehlversuchVermerken(req) {
   const current = backupPasswortAttempts.get(key);
   if (!current) backupPasswortAttempts.set(key, { count: 1, firstAt: Date.now() });
   else current.count += 1;
-}
-
-function digest(value) {
-  return createHash('sha256').update(String(value ?? ''), 'utf8').digest();
 }
 
 function backupIdFromFilename(filename) {
@@ -338,25 +328,8 @@ router.put('/encryption', async (req, res) => {
 // Body: { appPasswort: string }
 
 router.post('/encryption/reveal', async (req, res) => {
-  const key = String(req.ip || 'unknown');
-  const now = Date.now();
-  const previous = revealAttempts.get(key);
-  if (previous && now - previous.firstAt < REVEAL_WINDOW_MS && previous.count >= REVEAL_MAX_ATTEMPTS) {
-    const retryAfterSec = Math.max(1, Math.ceil((previous.firstAt + REVEAL_WINDOW_MS - now) / 1000));
-    res.set('Retry-After', String(retryAfterSec));
-    return res.status(429).json({ error: 'Zu viele Fehlversuche. Bitte kurz warten.', retryAfterSec });
-  }
-  if (previous && now - previous.firstAt >= REVEAL_WINDOW_MS) revealAttempts.delete(key);
-
-  const appPasswort = req.body?.appPasswort;
-  const expected = process.env.APP_PASSWORD;
-  if (!expected || !appPasswort || !timingSafeEqual(digest(appPasswort), digest(expected))) {
-    const current = revealAttempts.get(key);
-    if (!current) revealAttempts.set(key, { count: 1, firstAt: now });
-    else current.count += 1;
-    return res.status(401).json({ error: 'Adminpasswort ist falsch.' });
-  }
-  revealAttempts.delete(key);
+  const fehler = pruefeAdminPasswort(req, req.body?.appPasswort);
+  if (fehler) return antworteFehler(res, fehler);
 
   try {
     const settings = await loadDynamicSettings();
@@ -487,7 +460,7 @@ router.post('/restore', async (req, res) => {
     const dbName = process.env.POSTGRES_DB   || 'postbuch';
     const pgEnv  = { ...process.env, PGPASSWORD: process.env.POSTGRES_PASSWORD };
 
-    await atomicPgRestore(tempDumpPath, dbHost, dbPort, dbUser, dbName, pgEnv, adminRestoreCleanupSql(verschluesselungFuerRestore(settings), await geheimeSettingsDerInstanz(), await hostSettingsDerInstanz()));
+    await mitAngehaltenemHilfekorpus(async () => atomicPgRestore(tempDumpPath, dbHost, dbPort, dbUser, dbName, pgEnv, adminRestoreCleanupSql(verschluesselungFuerRestore(settings), await geheimeSettingsDerInstanz(), await hostSettingsDerInstanz())));
 
     appLog('INFO', 'backup', `Restore erfolgreich: ${targetFile.name}`, {
       entity: 'backup',
@@ -612,7 +585,7 @@ router.post('/restore-upload',
       const dbName = process.env.POSTGRES_DB   || 'postbuch';
       const pgEnv  = { ...process.env, PGPASSWORD: process.env.POSTGRES_PASSWORD };
 
-      await atomicPgRestore(tempDumpPath, dbHost, dbPort, dbUser, dbName, pgEnv, adminRestoreCleanupSql(verschluesselungFuerRestore(settings), await geheimeSettingsDerInstanz(), await hostSettingsDerInstanz()));
+      await mitAngehaltenemHilfekorpus(async () => atomicPgRestore(tempDumpPath, dbHost, dbPort, dbUser, dbName, pgEnv, adminRestoreCleanupSql(verschluesselungFuerRestore(settings), await geheimeSettingsDerInstanz(), await hostSettingsDerInstanz())));
 
       appLog('INFO', 'backup', `Upload-Restore erfolgreich: ${filename}`, {
         entity: 'backup',

@@ -7,8 +7,9 @@ import { BookOpen, ChevronLeft, ExternalLink, FileQuestion, Camera, AlertTriangl
 import { PageLoader, EmptyState } from '@/components/ui/spinner';
 import {
   DOCS_INDEX, KAPITEL_RE, ankerZaehler, bildQuelle, deuteLink,
-  inhaltsverzeichnis, kapitelRoute,
+  inhaltsverzeichnis, istSchlankeHilfe, kapitelRoute,
 } from '@/lib/docs';
+import { leseRuecksprung } from '@/lib/hilfe-zurueck';
 
 /**
  * HilfePage – die Anwenderdokumentation aus `docs/` innerhalb der App.
@@ -223,9 +224,13 @@ function makeComponents({ pathname, navigate, anker }) {
 
 export default function HilfePage() {
   const { kapitel } = useParams();
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
   const navigate = useNavigate();
   const artikelRef = useRef(null);
+
+  // Rücksprung zur letzten Seite außerhalb der Hilfe. In einem eigens
+  // geöffneten Hilfe-Tab (schlanke Hilfe per URL) gibt es nichts zum Zurückgehen.
+  const zurueck = istSchlankeHilfe(search) ? null : leseRuecksprung();
 
   const name = kapitel || DOCS_INDEX;
   const gueltig = !kapitel || KAPITEL_RE.test(kapitel);
@@ -280,6 +285,14 @@ export default function HilfePage() {
     <div className="p-6">
       <div className="flex items-start gap-10 mx-auto max-w-[1180px]">
         <article ref={artikelRef} className="min-w-0 flex-1 max-w-3xl">
+          {zurueck && (
+            <Link
+              to={zurueck.pfad}
+              className="mb-3 inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-sm font-medium text-primary hover:bg-accent transition-colors"
+            >
+              <ChevronLeft className="h-4 w-4" /> Zurück {zurueck.text}
+            </Link>
+          )}
           <div className="mb-4 flex items-center gap-2 text-xs text-muted-foreground">
             {kapitel ? (
               <Link to="/hilfe" className="inline-flex items-center gap-1 hover:text-primary transition-colors">

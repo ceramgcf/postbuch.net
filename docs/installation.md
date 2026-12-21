@@ -179,7 +179,20 @@ Mit **Ja** richtet der Installer in der Hyper-V-Firewall eine eingehende
 TCP-Freigabe für das Windows-Netzwerkprofil **Privat** ein. Sie umfasst die
 für die Netzwerknutzung konfigurierten Web-Ports. Standard ist 3420. Für HTTPS
 kommen 80 und 443 hinzu. Andere Geräte können
-die Anmeldeseite über die Netzwerkadresse des PCs erreichen. Die Freigabe
+die Anmeldeseite über die Netzwerkadresse des PCs erreichen.
+
+Die Freigabe entsteht nur, wenn Windows das verbundene Netzwerk als **privat**
+einstuft. Ist es als öffentlich oder als Domänennetzwerk eingestuft, fragt der
+Installer nicht und gibt nichts frei. Bei einer früheren Freigabe entfernt er
+die Regel. Ist es dein eigenes Netz, stellst du unter **Einstellungen →
+Netzwerk und Internet → (Verbindung) → Netzwerkprofiltyp** auf **Privates
+Netzwerk** um und schaltest die Freigabe danach erneut ein.
+
+Die Firewall kann nur der Installer ändern. Richtest du HTTPS erst später in
+postbuch.net ein, fehlt der HTTPS-Port in der Freigabe, und andere Geräte
+erreichen die DuckDNS-Adresse nicht. **Einstellungen → Allgemein →
+Erreichbarkeit** weist dann darauf hin. Schalte die Netzwerkfreigabe im
+Installer einmal aus und wieder ein. Die Freigabe
 gilt für die Web-Ports von WSL an diesem PC und kann deshalb auch andere
 WSL-Dienste auf denselben Ports betreffen.
 
@@ -539,7 +552,9 @@ docker compose --profile caddy   up -d   # Reverse-Proxy mit automatischem HTTPS
 ```
 
 Dauerhaft wirken sie, wenn sie in `COMPOSE_PROFILES` stehen, etwa
-`COMPOSE_PROFILES=embedding,scanner`.
+`COMPOSE_PROFILES=embedding,scanner`. Das Profil `tunnel` für den
+[Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) setzt postbuch.net selbst, wenn du ihn
+in den Einstellungen einrichtest; von Hand musst du es nicht eintragen.
 
 Welche Schnittstellen die veröffentlichten Ports belegen, steuern zwei Werte in
 der `.env`: `WEB_BIND` für die Oberfläche (Port 3420) und `SCANNER_BIND` für den
@@ -774,9 +789,10 @@ startet dabei Container neu.
 
 In dieser Reihenfolge vorgehen:
 
-1. **DNS und Portfreigabe** auf die neue Domain umstellen. Die neue Domain muss
-   auf die eigene öffentliche IP zeigen und die Ports 80/443 müssen den Server
-   erreichen, sonst bekommt Caddy kein Zertifikat.
+1. **Neue Domain** bei DuckDNS anlegen und den Token bereithalten. Eine
+   Portfreigabe braucht es nicht: Caddy weist die Domain über einen
+   DNS-Eintrag bei DuckDNS nach, und die Adresse im Heimnetz trägt
+   postbuch.net im nächsten Schritt selbst ein.
 2. **TLS aktivieren** – neue Domain und Token eintragen. Der Token wird dabei
    erneut gebraucht, weil postbuch.net ihn nicht speichert.
 3. Nur bei einer eigenen Adresse: **Basisadresse** auf `https://<neue-domain>`
@@ -831,7 +847,7 @@ verlorenen Token-Cache oder einem anderen Anmeldefehler erneut verknüpft wird.
 über DuckDNS. Für eine auf anderen Geräten dauerhaft installierte PWA und für
 Push muss diese Adresse gleichbleibend erreichbar sein. Beim
 OneDrive-Browser-Redirect dient dieselbe Adresse zugleich als Callback und
-erspart den Tunnel. Wird die App-URL vor einer späteren Kontoverknüpfung
+erspart den SSH-Tunnel aus dem nächsten Abschnitt. Wird die App-URL vor einer späteren Kontoverknüpfung
 geändert, muss die neue Redirect-URI auch in Azure eingetragen werden.
 
 ### Localhost-Tunnel von einem anderen Rechner

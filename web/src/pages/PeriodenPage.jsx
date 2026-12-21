@@ -20,7 +20,7 @@ import { formatCurrency, formatDate } from '@/lib/utils';
 import {
   CalendarRange, ChevronDown, ChevronRight, Loader2,
   RotateCcw, Trash2, SkipForward, AlertTriangle, Combine, FileText,
-  Users, PawPrint, Archive, ClipboardCheck, BookmarkX, Split, Pin, PinOff, Pencil, Send,
+  Users, PawPrint, Archive, ClipboardCheck, BookmarkX, Split, Pin, PinOff, Pencil, Send, CheckCheck,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import AbrechnungWizardCard from '@/components/AbrechnungWizardCard';
@@ -294,6 +294,42 @@ function PeriodeActions({ p, expanded, person, kostentraeger, collectingCount, h
     );
   };
 
+  // Eingereichte Periode ohne Rechnungen (nur Anpinnungen oder Prüfvormerkungen):
+  // Kein Bescheid kann sie abschließen, deshalb von Hand.
+  const handleManuellAbschliessen = async (e) => {
+    e.stopPropagation();
+    await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'COMPLETED', 'SUBMITTED');
+    invalidate();
+    pushAction(
+      `Periode ${person}/${kostentraeger}/#${p.periode} manuell abgeschlossen`,
+      async () => {
+        await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'SUBMITTED', 'COMPLETED');
+        invalidate();
+      },
+      async () => {
+        await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'COMPLETED', 'SUBMITTED');
+        invalidate();
+      },
+    );
+  };
+
+  const handleWiederOeffnen = async (e) => {
+    e.stopPropagation();
+    await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'SUBMITTED', 'COMPLETED');
+    invalidate();
+    pushAction(
+      `Periode ${person}/${kostentraeger}/#${p.periode} wieder geöffnet`,
+      async () => {
+        await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'COMPLETED', 'SUBMITTED');
+        invalidate();
+      },
+      async () => {
+        await api.abrechnungsperiode.setStatus(person, kostentraeger, p.periode, 'SUBMITTED', 'COMPLETED');
+        invalidate();
+      },
+    );
+  };
+
   const handleOmitClick = (e) => {
     e.stopPropagation();
     onConfirmOmit?.({ person, kostentraeger, periode: p.periode });
@@ -389,7 +425,25 @@ function PeriodeActions({ p, expanded, person, kostentraeger, collectingCount, h
   }
 
   if (p.status === 'SUBMITTED') {
-    return <PeriodeAktion expanded={expanded} icon={RotateCcw} label="Zurückstufen" onClick={handleRevert} title="Zurückstufen auf SAMMELT" />;
+    return (
+      <div className="flex items-center gap-0.5">
+        {canWrite && Number(p.anzahl_rechnungen) === 0 && (
+          <PeriodeAktion
+            expanded={expanded}
+            icon={CheckCheck}
+            label="Abschließen"
+            onClick={handleManuellAbschliessen}
+            iconClassName="text-primary"
+            title="Abschließen – die Periode enthält keine Rechnungen, ein Bescheid kann sie nicht abschließen"
+          />
+        )}
+        <PeriodeAktion expanded={expanded} icon={RotateCcw} label="Zurückstufen" onClick={handleRevert} title="Zurückstufen auf SAMMELT" />
+      </div>
+    );
+  }
+
+  if (p.status === 'COMPLETED' && !p.eb_postid && canWrite) {
+    return <PeriodeAktion expanded={expanded} icon={RotateCcw} label="Wieder öffnen" onClick={handleWiederOeffnen} title="Manuellen Abschluss aufheben (zurück auf EINGEREICHT)" />;
   }
 
   if (p.status === 'COLLECTING') {
@@ -689,7 +743,11 @@ function PeriodeRow({ p, person, kostentraeger, backPath, onOpen, onClose, isHig
                 </Badge>
               )}
             </div>
-            {p.referenz_datum && (
+            {p.status === 'COMPLETED' && !p.eb_postid ? (
+              <span className="text-[10px] text-muted-foreground leading-tight mt-0.5 whitespace-nowrap">
+                Manuell abgeschlossen
+              </span>
+            ) : p.referenz_datum && (
               <span className="text-[10px] text-muted-foreground leading-tight mt-0.5 whitespace-nowrap">
                 {p.status === 'COMPLETED' ? 'Bescheid: ' : 'Letzte Rg.: '}
                 {formatDate(p.referenz_datum)}

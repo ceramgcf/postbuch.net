@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate, cn } from '@/lib/utils';
-import { kiKategorieLabel, kostenText } from '@/lib/kiAufrufe';
+import { kiKategorieLabel, kostenText, NUR_VEKTOR_KATEGORIEN } from '@/lib/kiAufrufe';
 import { ArtBadgeEditor } from '@/components/postbuch/ArtBadgeEditor';
 import { StatusBadge } from '@/components/postbuch/StatusBadge';
 import { ChevronDown, ChevronUp, Pencil, Check, X, Plus, Trash2, User, Inbox, Send, Cloud, QrCode, ExternalLink } from 'lucide-react';
@@ -38,12 +38,14 @@ function QrCodeEntry({ entry }) {
     try { host = new URL(inhalt).host; } catch { /* keine gültige URL, kein Link */ }
   }
   const summary = entry.typ === 'girocode' ? girocodeSummary(inhalt) : null;
+  // Ältere Einträge tragen noch „Patientenportal“ bzw. den Host als Namen.
+  const name = entry.typ === 'url' || entry.typ === 'patientenportal' ? 'Weblink' : entry.name;
 
   return (
     <div className="text-xs">
       <div className="flex items-center gap-1.5 text-muted-foreground mb-0.5">
         <QrCode className="h-3 w-3 flex-shrink-0" />
-        <span className="font-medium text-foreground">{entry.name}</span>
+        <span className="font-medium text-foreground">{name}</span>
         <span className="text-muted-foreground/50">· Seite {entry.seite}</span>
       </div>
       {isLink && host ? (
@@ -244,15 +246,37 @@ function SaveCancelRow({ field, onSave, onCancel, onRemove, isPending, saveDisab
 export function PostbuchSection({ data }) {
   const [warningsOpen, setWarningsOpen] = useState(false);
   const [aiModelOpen, setAiModelOpen] = useState(false);
-  // Aufschlüsselung je KI-Aufruf aus dem Token-Log; ältere Dokumente ohne
-  // Protokoll zeigen weiter die gespeicherten Summen je Phase.
+  // Aufschlüsselung je KI-Aufruf aus dem Token-Log. Ältere Dokumente wurden
+  // verarbeitet, bevor das Protokoll die Aufrufe je Dokument erfasste; dort
+  // stehen höchstens spätere Embedding-Läufe (Modellwechsel, Messung). Ohne
+  // protokollierten Sprachmodell-Aufruf zeigt die Tabelle daher die
+  // gespeicherten Summen je Phase und hängt die Embedding-Zeilen an.
   const kiAufrufe = Array.isArray(data.ki_aufrufe) ? data.ki_aufrufe : [];
+  const kiAufrufeLlm = kiAufrufe.filter((a) => !NUR_VEKTOR_KATEGORIEN.has(a.kategorie));
+  const kiProtokollVollstaendig = kiAufrufeLlm.length > 0;
   const kiKostenUnvollstaendig = kiAufrufe.some((a) => a.success && a.cost_usd == null);
   const kiKostenSumme = kiAufrufe.reduce((sum, a) => sum + Number(a.cost_usd ?? 0), 0);
+  const altKostenSumme = Number(data.ai_cost_usd ?? 0) + Number(data.ai_pre_cost_usd ?? 0)
+    + Number(data.erstattungsbescheid?.ai_eb_cost_usd ?? 0)
+    + Number(data.erstattungsbescheid?.ai_kuerzung_cost_usd ?? 0);
   // Das Badge nennt das Modell, das zuletzt am Dokument gelesen hat (z. B. die
   // Nachlese oder die Kürzungszerlegung), nicht nur das der Klassifizierung.
-  const letztesKiModell = kiAufrufe.filter((a) => a.success && a.kategorie !== 'embedding').at(-1)?.model
+  const letztesKiModell = kiAufrufeLlm.filter((a) => a.success).at(-1)?.model
     || data.ai_model;
+  const aufrufZeile = (a, i) => (
+    <tr key={`aufruf-${i}`} className={cn(i % 2 === 0 && 'bg-muted/40', !a.success && 'text-muted-foreground')}>
+      <td className="py-1.5 px-2 text-muted-foreground">
+        {kiKategorieLabel(a.kategorie)}{!a.success && ' (fehlgeschlagen)'}
+      </td>
+      <td className="py-1.5 px-2 font-mono">{a.model}</td>
+      <td className="py-1.5 px-2 text-right tabular-nums">{a.tokens_in != null ? Number(a.tokens_in).toLocaleString('de-DE') : '–'}</td>
+      <td className="py-1.5 px-2 text-right tabular-nums">{a.tokens_out != null ? Number(a.tokens_out).toLocaleString('de-DE') : '–'}</td>
+      <td className="py-1.5 px-2 text-right tabular-nums"
+        title={a.success && a.cost_usd == null ? 'Für dieses Modell ist kein Preis hinterlegt.' : undefined}>
+        {kostenText(a.cost_usd)}
+      </td>
+    </tr>
+  );
   const [editingField, setEditingField] = useState(null);
   const [draft, setDraft] = useState('');
   const [draftTags, setDraftTags] = useState([]);
@@ -534,22 +558,9 @@ export function PostbuchSection({ data }) {
                 </tr>
               </thead>
               <tbody>
-                {kiAufrufe.length > 0 ? (
+                {kiProtokollVollstaendig ? (
                   <>
-                    {kiAufrufe.map((a, i) => (
-                      <tr key={i} className={cn(i % 2 === 0 && 'bg-muted/40', !a.success && 'text-muted-foreground')}>
-                        <td className="py-1.5 px-2 text-muted-foreground">
-                          {kiKategorieLabel(a.kategorie)}{!a.success && ' (fehlgeschlagen)'}
-                        </td>
-                        <td className="py-1.5 px-2 font-mono">{a.model}</td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">{a.tokens_in != null ? Number(a.tokens_in).toLocaleString('de-DE') : '–'}</td>
-                        <td className="py-1.5 px-2 text-right tabular-nums">{a.tokens_out != null ? Number(a.tokens_out).toLocaleString('de-DE') : '–'}</td>
-                        <td className="py-1.5 px-2 text-right tabular-nums"
-                          title={a.success && a.cost_usd == null ? 'Für dieses Modell ist kein Preis hinterlegt.' : undefined}>
-                          {kostenText(a.cost_usd)}
-                        </td>
-                      </tr>
-                    ))}
+                    {kiAufrufe.map(aufrufZeile)}
                     <tr className="border-t border-border font-medium">
                       <td className="py-1.5 px-2 text-muted-foreground" colSpan={4}>Gesamt</td>
                       <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap"
@@ -593,11 +604,13 @@ export function PostbuchSection({ data }) {
                     <td className="py-1.5 px-2 text-right tabular-nums">{data.erstattungsbescheid.ai_kuerzung_cost_usd != null ? `${(Number(data.erstattungsbescheid.ai_kuerzung_cost_usd) * 100).toFixed(2)} ¢` : '–'}</td>
                   </tr>
                 )}
-                {(data.ai_cost_usd != null || data.ai_pre_cost_usd != null) && (
+                {kiAufrufe.map((a, i) => aufrufZeile(a, i + 1))}
+                {(data.ai_cost_usd != null || data.ai_pre_cost_usd != null || kiAufrufe.length > 0) && (
                   <tr className="border-t border-border font-medium">
                     <td className="py-1.5 px-2 text-muted-foreground" colSpan={4}>Gesamt</td>
-                    <td className="py-1.5 px-2 text-right tabular-nums">
-                      {((Number(data.ai_cost_usd ?? 0) + Number(data.ai_pre_cost_usd ?? 0) + Number(data.erstattungsbescheid?.ai_eb_cost_usd ?? 0) + Number(data.erstattungsbescheid?.ai_kuerzung_cost_usd ?? 0)) * 100).toFixed(2)} ¢
+                    <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap"
+                      title={kiKostenUnvollstaendig ? 'Für mindestens ein Modell ist kein Preis hinterlegt.' : undefined}>
+                      {kiKostenUnvollstaendig && 'mind. '}{kostenText(altKostenSumme + kiKostenSumme)}
                     </td>
                   </tr>
                 )}

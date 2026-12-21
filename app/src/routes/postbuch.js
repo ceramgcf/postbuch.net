@@ -13,7 +13,7 @@ import { verschiebeAnSollort, zieheNachBehandelterPerson } from '../service/abla
 import * as suspensionStore from '../service/suspension-store.js';
 import { verify as verifyToken } from '../lib/decision-token.js';
 import {
-  setEbpZuordnung, addKuerzung, updateKuerzung, deleteKuerzung,
+  setEbpZuordnung, addKuerzung, updateKuerzung, deleteKuerzung, matchingZusammenfassung,
 } from '../service/erstattungsbescheid.js';
 import {
   setGesehen, vormerkenFuerAktuellePkvPeriode, entferneVormerkung, setOhneRechnungsbezug, setErlaeuterung,
@@ -21,7 +21,12 @@ import {
 import { pinDokument, unpinDokument, listePins } from '../service/dokument-pin.js';
 import { verschiebeInPapierkorb } from '../service/document-delete.js';
 import { setzeBescheidwirkungZurueck } from '../service/periodenabschluss.js';
-import { sperrePerioden } from '../service/perioden-sperre.js';
+import { sperreBescheidzuordnung, sperrePerioden } from '../service/perioden-sperre.js';
+import { entferneLeereEingereichtePeriode, throwIfSessionLocked } from '../service/abrechnungsperiode.js';
+import {
+  ladeVorschlaege, uebernehmeVorschlaege, nimmUebernahmeZurueck,
+  ladeAbgelehnte, lehneVorschlaegeAb, nimmAblehnungZurueck, offeneVorschlaegeUebersicht, lesePaare,
+} from '../service/bescheid-vorschlaege.js';
 import { setzeBreUnbeachtlich } from '../service/bre.js';
 import { istGueltigerStatus } from '../lib/post-status.js';
 import { laeuftErstattungsbescheid } from '../service/document-inserter.js';
@@ -404,6 +409,17 @@ router.get('/', async (req, res) => {
   }
 });
 
+// GET /bescheid-vorschlaege – Bescheide mit offenen Rechnungsvorschlägen
+// (Dashboard-Karte). Nicht für den eingeschränkten Lesebereich.
+// MUSS vor /:postid stehen, da /:postid als Wildcard sonst matcht!
+router.get('/bescheid-vorschlaege', async (req, res) => {
+  try {
+    res.json({ bescheide: istEingeschraenkt(req) ? [] : await offeneVorschlaegeUebersicht() });
+  } catch (err) {
+    sendServiceError(res, err, 'GET /api/postbuch/bescheid-vorschlaege');
+  }
+});
+
 // GET /api/postbuch/embedding-queue — wartende Embedding-Berechnungen (Debounce-Timer)
 // MUSS vor /:postid stehen, da /:postid als Wildcard sonst matcht!
 router.get('/embedding-queue', (req, res) => {
@@ -723,6 +739,11 @@ router.get('/:postid', async (req, res) => {
           SELECT ep.*, ep.xmin::text AS stand,
                  p_arz.betreff AS arz_betreff,
                  a.name_arzt,
+                 ab.periode AS arz_periode,
+                 ab.status::text AS arz_periode_status,
+                 EXISTS (SELECT 1 FROM _abrechnung_session_ziel z
+                          WHERE z.person = ab.person AND z.kostentraeger = ab.kostentraeger
+                            AND z.periode = ab.periode AND z.aktiv) AS arz_periode_session_offen,
                  per.beihilfe_satz AS personen_beihilfe_satz,
                  per.pkv_satz AS personen_pkv_satz,
                  COALESCE(
@@ -767,6 +788,15 @@ router.get('/:postid', async (req, res) => {
       }
 
       eb.einzelpositionen = epResult.rows;
+      // Gespeichert wird die Zusammenfassung beim Auswerten; Zuordnungen danach
+      // (von Hand, per Vorschlag, Rückgängig) ändern sie, also aus dem aktuellen Stand.
+      if (epResult.rows.length > 0) {
+        eb.matching_summary = matchingZusammenfassung(epResult.rows.filter((ep) => ep.arz_postid).length, epResult.rows.length);
+      }
+      // Treffervorschläge für offene Positionen; nicht für den eingeschränkten
+      // Lesebereich (Rechnungen anderer Personen).
+      eb.vorschlaege = istEingeschraenkt(req) ? {} : await ladeVorschlaege({ query }, postid);
+      eb.vorschlaege_abgelehnt = istEingeschraenkt(req) ? {} : await ladeAbgelehnte({ query }, postid);
       response.erstattungsbescheid = eb;
       if (laeuftErstattungsbescheid(postid)) response.kuerzungenAusstehend = true;
     } else if (gruppe === 'erstattungsbescheid') {
@@ -1513,6 +1543,10 @@ router.patch('/:postid/arztrechnung/abrechnungsperiode', async (req, res) => {
           await client.query('ROLLBACK');
           return antwort(404, { error: 'Arztrechnung nicht gefunden' });
         }
+        // Umbuchen aus einer eingereichten Periode liest die Bescheidzuordnung
+        // der Rechnung; die ändert nur, wer die Bescheidzuordnung hält. Daher
+        // dieselbe Reihenfolge wie dort: erst Bescheidzuordnung, dann Perioden.
+        if (periode !== null) await sperreBescheidzuordnung(client, [kostentraeger]);
         await sperrePerioden(client, [{ person: vorab.rows[0].behandelte_person, kostentraeger }]);
 
         // Aktuelle Arztrechnung nach der Sperre gesperrt laden
@@ -1590,9 +1624,74 @@ router.patch('/:postid/arztrechnung/abrechnungsperiode', async (req, res) => {
             await client.query('ROLLBACK');
             return antwort(409, { error: 'Abrechnungsperiode ist nicht im Status SAMMELT' });
           }
+
+          // Umbuchen aus einer bestehenden Periode: aus einer sammelnden frei,
+          // aus einer eingereichten nur für eine nicht beschiedene Rechnung
+          // (erneut einreichen, etwa wenn sie beim Kostenträger verloren ging).
+          // Abgeschlossene, ausgelassene und zurückgehaltene Perioden geben
+          // keine Rechnung über diesen Weg ab.
+          let quelleEingereicht = false;
+          if (currentPeriode !== null && Number(currentPeriode) !== periode) {
+            const quelle = await client.query(
+              `SELECT status FROM abrechnungsperiode_buch WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
+              [person, kostentraeger, currentPeriode]
+            );
+            const quellStatus = quelle.rows[0]?.status ?? null;
+            if (quellStatus === 'SUBMITTED') {
+              const beschieden = await client.query(
+                `SELECT postid FROM (
+                   SELECT ep.postid FROM postbuch.erstattungsbescheid_einzelposition ep
+                     JOIN postbuch.erstattungsbescheid eb ON eb.postid = ep.postid
+                    WHERE ep.arz_postid = $1 AND eb.kostentraeger = $2
+                   UNION
+                   SELECT k.postid FROM postbuch.erstattungsbescheid_kuerzung k
+                     JOIN postbuch.erstattungsbescheid eb ON eb.postid = k.postid
+                    WHERE k.arz_postid = $1 AND eb.kostentraeger = $2
+                 ) b ORDER BY postid LIMIT 1`,
+                [postid, kostentraeger]
+              );
+              if (beschieden.rows[0]) {
+                await client.query('ROLLBACK');
+                return antwort(409, {
+                  error: `Die Rechnung steht auf dem Erstattungsbescheid ${beschieden.rows[0].postid}. Zuerst dort die Zuordnung lösen.`,
+                  code: 'RECHNUNG_BESCHIEDEN',
+                });
+              }
+              // Eine PKV-Prüfvormerkung zu einer Beihilfekürzung dieser
+              // Rechnung wurde mit der Quelle eingereicht und bliebe dort
+              // ohne ihre Rechnung zurück.
+              if (kostentraeger === 'PKV') {
+                const vormerkung = await client.query(
+                  `SELECT 1 FROM postbuch.beihilfe_kuerzung_pkv_pruefung p
+                     JOIN postbuch.erstattungsbescheid_kuerzung k ON k.kuerzung_id = p.kuerzung_id
+                    WHERE p.person = $1 AND p.kostentraeger = 'PKV' AND p.periode = $2 AND k.arz_postid = $3
+                    LIMIT 1`,
+                  [person, currentPeriode, postid]
+                );
+                if (vormerkung.rows[0]) {
+                  await client.query('ROLLBACK');
+                  return antwort(409, {
+                    error: 'Zu dieser Rechnung ist in der Periode eine PKV-Prüfung eingereicht. Sie lässt sich deshalb nicht einzeln umbuchen.',
+                    code: 'RECHNUNG_PKV_PRUEFUNG',
+                  });
+                }
+              }
+              await throwIfSessionLocked(client, person, kostentraeger, currentPeriode);
+              quelleEingereicht = true;
+            } else if (quellStatus !== null && quellStatus !== 'COLLECTING') {
+              await client.query('ROLLBACK');
+              return antwort(409, { error: 'Aus dieser Abrechnungsperiode lässt sich die Rechnung nicht umbuchen.' });
+            }
+          }
+
           await client.query(`UPDATE arztrechnung SET ${col} = $1 WHERE postid = $2`, [periode, postid]);
+          const quelleGeloescht = quelleEingereicht
+            ? await entferneLeereEingereichtePeriode(client, person, kostentraeger, currentPeriode)
+            : false;
           await client.query('COMMIT');
-          uiLog('UPDATE', 'arztrechnung_ap', postid, `${col} → ${periode}`);
+          uiLog('UPDATE', 'arztrechnung_ap', postid,
+            `${col} → ${periode}${currentPeriode !== null ? ` (vorher ${currentPeriode}${quelleEingereicht ? ', eingereicht' : ''}${quelleGeloescht ? ', leere Periode gelöscht' : ''})` : ''}`);
+          return antwort(200, { ok: true, vorherige_periode: currentPeriode, quelle_geloescht: quelleGeloescht });
         }
         return antwort(200, { ok: true });
       } catch (err) {
@@ -1605,6 +1704,9 @@ router.patch('/:postid/arztrechnung/abrechnungsperiode', async (req, res) => {
 
     res.status(ergebnis.status).json(ergebnis.body);
   } catch (err) {
+    if (err.code === 'ABRECHNUNG_SESSION_GESPERRT') {
+      return res.status(409).json({ error: err.message, code: err.code });
+    }
     console.error('PATCH /api/postbuch/:postid/arztrechnung/abrechnungsperiode error:', err);
     res.status(500).json({ error: 'Interner Serverfehler' });
   }
@@ -2227,9 +2329,88 @@ router.patch('/:postid/erstattung/:subid/zuordnung', async (req, res) => {
     }
 
     const result = await setEbpZuordnung(postid, Number(subid), arzPostid, restoreKuerzungenArzSubid);
+    // Liegt die Rechnung noch in einer Sammelperiode, ginge sie mit der
+    // nächsten Abrechnung erneut hinaus. Die Oberfläche bietet dann an, sie
+    // als außerhalb eingereicht zu übernehmen.
+    if (arzPostid) {
+      const sammel = await query(
+        `SELECT ab.periode,
+                EXISTS (SELECT 1 FROM _abrechnung_session_ziel z
+                         WHERE z.person = ab.person AND z.kostentraeger = ab.kostentraeger
+                           AND z.periode = ab.periode AND z.aktiv) AS session_offen
+           FROM erstattungsbescheid e
+           JOIN arztrechnung a ON a.postid = $2
+           JOIN abrechnungsperiode_buch ab
+             ON ab.person = a.behandelte_person AND ab.kostentraeger = e.kostentraeger
+            AND ab.periode = CASE e.kostentraeger WHEN 'PKV' THEN a.abrechnungsperiode_pkv
+                                                  ELSE a.abrechnungsperiode_beihilfe END
+          WHERE e.postid = $1 AND ab.status = 'COLLECTING'`,
+        [postid, arzPostid]);
+      if (sammel.rows[0]) result.sammelperiode = sammel.rows[0];
+    }
     res.json(result);
   } catch (err) {
     sendServiceError(res, err, 'PATCH /api/postbuch/:postid/erstattung/:subid/zuordnung');
+  }
+});
+
+
+// POST /:postid/erstattung/vorschlaege/uebernehmen — Treffervorschläge übernehmen
+// Body: { zuordnungen: [{ subid, arz_postid }] }
+router.post('/:postid/erstattung/vorschlaege/uebernehmen', async (req, res) => {
+  try {
+    const { postid } = req.params;
+    if (!POSTID_RE.test(postid)) return res.status(400).json({ error: 'Ungültige PostID' });
+    if (laeuftErstattungsbescheid(postid)) {
+      return res.status(409).json({ error: 'Der Bescheid wird gerade ausgewertet. Bitte warte den Abgleich ab.' });
+    }
+    res.json(await uebernehmeVorschlaege(postid, lesePaare(req.body?.zuordnungen)));
+  } catch (err) {
+    sendServiceError(res, err, 'POST /api/postbuch/:postid/erstattung/vorschlaege/uebernehmen');
+  }
+});
+
+// POST /:postid/erstattung/vorschlaege/ablehnen — Vorschläge ablehnen
+// Body: { zuordnungen: [{ subid, arz_postid }] }
+router.post('/:postid/erstattung/vorschlaege/ablehnen', async (req, res) => {
+  try {
+    const { postid } = req.params;
+    if (!POSTID_RE.test(postid)) return res.status(400).json({ error: 'Ungültige PostID' });
+    res.json(await lehneVorschlaegeAb(postid, req.body?.zuordnungen, { von: req.session?.username || null }));
+  } catch (err) {
+    sendServiceError(res, err, 'POST /api/postbuch/:postid/erstattung/vorschlaege/ablehnen');
+  }
+});
+
+// POST /:postid/erstattung/vorschlaege/ablehnung-zuruecknehmen — wieder vorschlagen
+// Body: { zuordnungen: [{ subid, arz_postid }] }
+router.post('/:postid/erstattung/vorschlaege/ablehnung-zuruecknehmen', async (req, res) => {
+  try {
+    const { postid } = req.params;
+    if (!POSTID_RE.test(postid)) return res.status(400).json({ error: 'Ungültige PostID' });
+    res.json(await nimmAblehnungZurueck(postid, req.body?.zuordnungen));
+  } catch (err) {
+    sendServiceError(res, err, 'POST /api/postbuch/:postid/erstattung/vorschlaege/ablehnung-zuruecknehmen');
+  }
+});
+
+// POST /:postid/erstattung/vorschlaege/zuruecknehmen — Übernahme rückgängig
+// Body: { zuordnungen: [{ subid, arz_postid }], neue_perioden: [{ person, periode }] }
+router.post('/:postid/erstattung/vorschlaege/zuruecknehmen', async (req, res) => {
+  try {
+    const { postid } = req.params;
+    if (!POSTID_RE.test(postid)) return res.status(400).json({ error: 'Ungültige PostID' });
+    if (laeuftErstattungsbescheid(postid)) {
+      return res.status(409).json({ error: 'Der Bescheid wird gerade ausgewertet. Bitte warte den Abgleich ab.' });
+    }
+    const zuordnungen = lesePaare(req.body?.zuordnungen);
+    const roh = Array.isArray(req.body?.neue_perioden) ? req.body.neue_perioden : [];
+    const neuePerioden = roh.filter((p) => p && typeof p.person === 'string' && p.person && Number.isInteger(p.periode))
+      .map((p) => ({ person: p.person, periode: p.periode }));
+    if (neuePerioden.length !== roh.length) return res.status(400).json({ error: 'Ungültige Angaben' });
+    res.json(await nimmUebernahmeZurueck(postid, { zuordnungen, neue_perioden: neuePerioden }));
+  } catch (err) {
+    sendServiceError(res, err, 'POST /api/postbuch/:postid/erstattung/vorschlaege/zuruecknehmen');
   }
 });
 

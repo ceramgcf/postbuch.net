@@ -38,7 +38,7 @@ Mal sehen, ist das README im Wurzelverzeichnis.
 | [KI-Anbieter](ki-provider.md) | Provider, Modellstufen, Embeddings, cloudfreier Betrieb |
 | [Backup und Wiederherstellung](backup-wiederherstellung.md) | Datenbank **und** Dokumente sichern, Restore, Notfallwiederherstellung |
 | [Sicherheit](sicherheit.md) | Rollenmodell, Zwei-Faktor-Anmeldung, Netzwerk, Secrets, Meldewege |
-| [Zugriff von unterwegs](zugriff-von-unterwegs.md) | Per VPN ins Heimnetz: WireGuard über die FRITZ!Box oder Tailscale |
+| [Zugriff von unterwegs](zugriff-von-unterwegs.md) | Per VPN ins Heimnetz (WireGuard über die FRITZ!Box oder Tailscale) oder als Ausnahme ohne VPN über einen Cloudflare Tunnel mit Einmal-Code und Anmeldung |
 | [Architektur](architektur.md) | Dienste, Datenfluss, Datenmodell, Schema-Pflege |
 | [Betrieb und Troubleshooting](betrieb-troubleshooting.md) | Updates, Neustart, Logs, häufige Fehlerbilder |
 | [FAQ](faq.md) | Kurze Antworten auf wiederkehrende Fragen, Hilfe und Kontakt |

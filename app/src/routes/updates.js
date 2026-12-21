@@ -32,6 +32,7 @@ import { signaturKonfiguriert, signaturText, SIGNATUR_STATUS } from '../lib/rele
 import {
   leseAgentStatus, leseAnforderung, schreibeAnforderung, entferneAnforderung,
   leseWindowsFirewall,
+  windowsFirewallMitLuecken,
   leseLaufStatus, leseLogTail, laufAktiv, schreibeHostAnforderung,
   schreibeWebBestaetigung, leseDuckdnsNachfuehren, setzeDuckdnsNachfuehren,
 } from '../lib/update-agent-datei.js';
@@ -50,6 +51,7 @@ import { pruefeOrdnerEingabe } from '../lib/storage/lokal.js';
 import { umzugSperrtOrdnerwechsel } from '../service/storage-migration.js';
 
 const router = Router();
+
 
 /** Port-Freigaben, die der Host-Agent umschalten kann (SCANNER_BIND/WEB_BIND). */
 const FREIGABE_WERTE = ['scanner:lan', 'scanner:lokal', 'web:lan', 'web:lokal'];
@@ -222,7 +224,11 @@ async function gesamtbild() {
         : null,
       duckdnsNachfuehren: await leseDuckdnsNachfuehren().catch(() => true),
     },
-    windowsFirewall: await leseWindowsFirewall(),
+    windowsFirewall: windowsFirewallMitLuecken(
+      await leseWindowsFirewall(),
+      agent.stack ? agent.stack.dienste.some((d) => d.name === 'postbuch-caddy' && d.zustand === 'running') : false,
+      Number(process.env.CADDY_HTTPS_PORT) || 443,
+    ),
     // Eine geschriebene, aber noch nicht abgeholte Anforderung ist ein eigener
     // Zustand: die GUI zeigt „warte auf den Agenten" statt eines Fortschritts,
     // und nach 3 Minuten „nicht abgeholt" mit der Möglichkeit zurückzunehmen.
@@ -402,6 +408,9 @@ router.post('/hostconfig', async (req, res) => {
     const agent = await leseAgentStatus();
     const typ = String(req.body?.typ || '');
     const wert = String(req.body?.wert || '');
+    // Den Tunnel schaltet nur routes/zugang-extern.js: dessen Startschlüssel
+    // holt die App selbst bei Cloudflare, er geht nie durch den Browser.
+    if (typ === 'tunnel') return res.status(400).json({ error: 'Den Tunnel bitte unter „Zugang von außen“ schalten.' });
     // Das Embedding-Profil kennt erst ein Agent, der es meldet; ein älterer
     // Agent würde den Auftrag sonst annehmen und am unbekannten Wert scheitern.
     const capability = typ === 'module'

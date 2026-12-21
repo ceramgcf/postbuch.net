@@ -46,8 +46,10 @@ Handwerkerfunktionen sind außerhalb Deutschlands dagegen ohne Nutzen.
 
 > [!IMPORTANT]
 >
-> postbuch.net gehört ins eigene Netz oder hinter ein VPN – nicht offen ins
-> Internet. Siehe [Sicherheit](sicherheit.md).
+> postbuch.net gehört ins eigene Netz oder hinter ein VPN – nicht per
+> Portfreigabe offen ins Internet. Einzige vorgesehene Ausnahme ist der
+> [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) über einen Cloudflare Tunnel mit
+> Einmal-Code und Anmeldung. Siehe [Sicherheit](sicherheit.md).
 
 ## Dateiablage: OneDrive, Nextcloud **oder** ein Ordner auf dem Rechner
 
@@ -140,8 +142,9 @@ Details, Modellempfehlungen und der cloudfreie Betrieb stehen in
   eine installierte PWA an ihre Adresse gebunden. Nach einem Adresswechsel muss
   sie neu installiert werden.
 - **Von unterwegs** greifst du über ein VPN ins Heimnetz zu, etwa per
-  FRITZ!Box oder Tailscale; eine Portfreigabe für postbuch.net ist nicht
-  nötig. Siehe [Zugriff von unterwegs](zugriff-von-unterwegs.md).
+  FRITZ!Box oder Tailscale, oder als Ausnahme über den Zugang von außen; eine
+  Portfreigabe für postbuch.net ist in keinem Fall nötig. Siehe
+  [Zugriff von unterwegs](zugriff-von-unterwegs.md).
 - **Beim OneDrive-Browser-Redirect** muss der Browser die exakt in Azure
   registrierte Callback-URL während der Kontoverknüpfung oder einer späteren
   Neuverknüpfung erreichen. Dafür genügen entweder eine HTTPS-Adresse oder

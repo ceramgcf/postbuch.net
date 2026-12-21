@@ -11,7 +11,9 @@
 import pool from '../db.js';
 import { isProviderKeySetting } from './llm/registry.js';
 
-// Blockliste — der Settings-Router liegt zusätzlich hinter requireAdmin: eine
+// Blockliste für Geheimnisse und für Settings, die nur eine eigene admin-Route
+// schreiben darf (Backup lässt sie aus, Restore behält die vorhandenen).
+// Der Settings-Router liegt zusätzlich hinter requireAdmin: eine
 // vergessene Zeile hier (wie jahrelang bei vapid_private_key) darf kein Geheimnis
 // an normale Nutzer ausliefern.
 const SECRET_KEY_NAMES = new Set([
@@ -19,6 +21,10 @@ const SECRET_KEY_NAMES = new Set([
   // Einrichtung-Route; niemals als generisches Setting ausgeben/ändern.
   'einrichtung',
   'onedrive_zugriff_umzug',
+  // Zugang von außen: nur über routes/zugang-extern.js (Step-up von außen).
+  'tunnel_zustand',
+  'zugang_extern_admin_email',
+  'cloudflare_api_token',
   'session_secret',
   'onedrive_client_secret',
   'onedrive_tokens',

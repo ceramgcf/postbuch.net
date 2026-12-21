@@ -37,6 +37,12 @@
 
 // ── Dynamischer Anwendungskontext (enthält PII, wird nie gecacht) ─────────────
 
+/** 'YYYY-MM-DD' (DB-DATE als String) → 'TT.MM.JJJJ'; sonst null. */
+function formatiereGeburtsdatum(wert) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(wert ?? ''));
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : null;
+}
+
 function buildFamilyContext(persons) {
   const list = (persons || []).filter((p) => !p.archiviert);
   if (list.length === 0) {
@@ -52,7 +58,8 @@ function buildFamilyContext(persons) {
     if (p.pkv) flags.push(`PKV${p.pkv_satz != null ? ` ${p.pkv_satz}%` : ''}`);
     if (p.beihilfe) flags.push(`Beihilfe${p.beihilfe_satz != null ? ` ${p.beihilfe_satz}%` : ''}`);
     const flagText = flags.length ? ` [${flags.join('+')}]` : '';
-    return `  • Kurzname "${p.kurzname}" — Vollname "${p.vollname}"${flagText}`;
+    const geburt = formatiereGeburtsdatum(p.geburtsdatum);
+    return `  • Kurzname "${p.kurzname}" — Vollname "${p.vollname}"${geburt ? ` (*${geburt})` : ''}${flagText}`;
   }).join('\n');
   return {
     familyBlock: lines,
@@ -568,12 +575,15 @@ D3. Bei hilfsmittelrechnung ist nameArzt der Name des Leistungserbringers
      ausdrücklich als PZN bezeichnet ist und der Beleg sie anders nennt (z. B.
      "Arzneimittel-Nr."). Mehrere PZNs mit Pipe "|" trennen, eine einzelne ohne
      Trennzeichen.
-  b) bezahltAm = Datum auf dem Apothekenbeleg (Einlösedatum), NICHT das
-     Verordnungsdatum.
+  b) rechnungsdatum = bezahltAm = Datum auf dem Apothekenbeleg (Bezugs-/
+     Einlösedatum), NICHT das Verordnungsdatum. Ausnahme: Liegt eine
+     ausdrückliche Zahlungsaufforderung bei (Zahlungsziel, Bankverbindung),
+     ist bezahltAm = null.
   c) kontakt = ausstellender Arzt; richtung = "eingang". Das gilt abweichend
      von Regel B3.
   d) briefdatum = Ausstellungsdatum der Verordnung; kann vor dem Bezugsdatum
      liegen.
+  e) Constraint: Geburtsdatum < Ausstellungsdatum ≤ Bezugsdatum.
 
   ⚠ Häufige Fehler:
   • Verwechslung von verordneter und taxierter PZN. Die verordnete PZN kann

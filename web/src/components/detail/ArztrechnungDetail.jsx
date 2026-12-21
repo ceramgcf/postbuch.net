@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { formatDate, formatCurrency, formatIban, cn } from '@/lib/utils';
-import { Pencil, Check, X, Trash2, Plus } from 'lucide-react';
+import { Pencil, Check, X, Trash2, Plus, Undo2 } from 'lucide-react';
 import { useCollectingPerioden, useSetArztrechnungAP, useSetArztrechnungSatz, useSetArztrechnungBre, useUpdateArztrechnung, useSetErstattungZuordnung } from '@/hooks/usePostbuch';
 import { useUndoHistory } from '@/hooks/useUndoHistory';
 import { CopyableField } from './CopyableField';
@@ -189,8 +189,10 @@ function PeriodenStatusBadge({ kostentraeger, periode, status, mitKostentraeger 
  * Zeigt eine AP-Zelle (PKV oder Beihilfe) mit optionalem Lösen- (🗑️) oder Zuordnen-Button (+).
  * Lösen: nur sichtbar wenn die zugeordnete Periode noch COLLECTING ist.
  * Zuordnen: nur sichtbar wenn keine Periode zugeordnet ist und eine COLLECTING-Periode existiert.
+ * Umbuchen: bei EINGEREICHT in die Sammelperiode (erneut einreichen), gesperrt
+ * solange die Rechnung auf einem Bescheid dieses Kostenträgers steht.
  */
-function APField({ label, kostentraeger, periode, status, versichert, person, collectingPerioden, setAPMutation, onConfirmDetach, postid }) {
+function APField({ label, kostentraeger, periode, status, versichert, person, collectingPerioden, setAPMutation, onConfirmDetach, onConfirmUmbuchen, beschieden = false, postid }) {
   const periodeNum = periode != null ? Number(periode) : null;
   const { pushAction } = useUndoHistory();
   const { canWrite } = useAuth();
@@ -221,6 +223,12 @@ function APField({ label, kostentraeger, periode, status, versichert, person, co
     ? collectingPerioden.find(p => p.person === person && p.kostentraeger === kostentraeger)
     : null;
 
+  // Eingereicht, aber beim Kostenträger nicht angekommen: in die aktuelle
+  // Sammelperiode umbuchen und mit der nächsten Abrechnung erneut einreichen.
+  const umbuchZiel = periodeNum !== null && status === 'SUBMITTED'
+    ? collectingPerioden.find(p => p.person === person && p.kostentraeger === kostentraeger)
+    : null;
+
   return (
     <div>
       <dt className="text-muted-foreground">{label}</dt>
@@ -247,6 +255,18 @@ function APField({ label, kostentraeger, periode, status, versichert, person, co
             className="text-green-600/60 hover:text-green-600 transition-colors disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {umbuchZiel && canWrite && (
+          <button
+            title={beschieden
+              ? 'Die Rechnung steht auf einem Erstattungsbescheid. Zuerst dort die Zuordnung lösen.'
+              : `Erneut einreichen: in Sammelperiode ${umbuchZiel.periode} umbuchen`}
+            onClick={() => onConfirmUmbuchen({ kostentraeger, von: periodeNum, nach: Number(umbuchZiel.periode), postid })}
+            disabled={beschieden || setAPMutation.isPending}
+            className="text-muted-foreground/60 hover:text-foreground transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
           </button>
         )}
       </dd>
@@ -525,6 +545,8 @@ export function ArztrechnungDetail({ data, istTier: istTierProp = false }) {
   const { canWrite } = useAuth();
   // confirmDetach: { kostentraeger, periode, postid } oder null
   const [confirmDetach, setConfirmDetach] = useState(null);
+  // confirmUmbuchen: { kostentraeger, von, nach, postid } oder null
+  const [confirmUmbuchen, setConfirmUmbuchen] = useState(null);
   const [attachOpen, setAttachOpen] = useState(false);
   // confirmErstattungDetach: { eb_postid, eb_subid } oder null
   const [confirmErstattungDetach, setConfirmErstattungDetach] = useState(null);
@@ -696,6 +718,8 @@ export function ArztrechnungDetail({ data, istTier: istTierProp = false }) {
               collectingPerioden={collectingPerioden}
               setAPMutation={setAPMutation}
               onConfirmDetach={setConfirmDetach}
+              onConfirmUmbuchen={setConfirmUmbuchen}
+              beschieden={(data.erstattungen || []).some(eb => eb.kostentraeger === 'PKV')}
             />
             {!istTier && <APField
               label="AP Beihilfe"
@@ -708,6 +732,8 @@ export function ArztrechnungDetail({ data, istTier: istTierProp = false }) {
               collectingPerioden={collectingPerioden}
               setAPMutation={setAPMutation}
               onConfirmDetach={setConfirmDetach}
+              onConfirmUmbuchen={setConfirmUmbuchen}
+              beschieden={(data.erstattungen || []).some(eb => eb.kostentraeger === 'Beihilfe')}
             />}
             {(data.abrechnungsperiode_pkv != null || data.pkv_satz_override != null || data.personen_pkv_satz != null) && (
               <SatzOverrideField
@@ -981,6 +1007,37 @@ export function ArztrechnungDetail({ data, istTier: istTierProp = false }) {
             }}
           >
             {setAPMutation.isPending ? 'Wird gelöst…' : 'Lösen'}
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      {/* Bestätigungsdialog: aus eingereichter Periode erneut einreichen */}
+      <Dialog open={!!confirmUmbuchen} onOpenChange={() => { setConfirmUmbuchen(null); setAPMutation.reset(); }}>
+        <DialogTitle>Rechnung erneut einreichen?</DialogTitle>
+        <p className="text-sm text-muted-foreground">
+          Die Rechnung war mit {confirmUmbuchen?.kostentraeger}-Periode {confirmUmbuchen?.von} eingereicht.
+          Sie wandert in die Sammelperiode {confirmUmbuchen?.nach} und geht mit der nächsten Abrechnung
+          erneut an den Kostenträger. Bleibt Periode {confirmUmbuchen?.von} danach leer, wird sie entfernt.
+        </p>
+        {setAPMutation.error && confirmUmbuchen && (
+          <p className="text-sm text-destructive">{setAPMutation.error.message}</p>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => { setConfirmUmbuchen(null); setAPMutation.reset(); }}>Abbrechen</Button>
+          <Button
+            disabled={setAPMutation.isPending}
+            onClick={() => {
+              if (!confirmUmbuchen) return;
+              const { postid: uPostid, kostentraeger, nach } = confirmUmbuchen;
+              // Kein Rückgängig: zurück in eine eingereichte Periode bucht die
+              // Route bewusst nicht, und eine leere Quelle ist gelöscht.
+              setAPMutation.mutate(
+                { postid: uPostid, kostentraeger, periode: nach },
+                { onSuccess: () => setConfirmUmbuchen(null) }
+              );
+            }}
+          >
+            {setAPMutation.isPending ? 'Wird umgebucht…' : 'Umbuchen'}
           </Button>
         </DialogFooter>
       </Dialog>

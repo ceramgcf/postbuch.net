@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Archive, ArchiveRestore, Eye, KeyRound, PawPrint, Pencil, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus, Users,
+  Archive, ArchiveRestore, Eye, Globe, KeyRound, PawPrint, Pencil, ShieldCheck, ShieldOff, Smartphone, Trash2, UserPlus, Users,
 } from 'lucide-react';
 import MenschLoeschenDialog from '@/components/settings/MenschLoeschenDialog';
 import { api } from '@/api/client';
@@ -22,7 +22,8 @@ function leererMensch() {
     kurzname: '', anzeigename: '', email: '', farbe: null,
     ist_tier: false, pkv: false, beihilfe: false, pkv_satz: '', beihilfe_satz: '',
     loginfaehig: false, anmeldename: '', rolle: 'lesezugriff', lesebereich: 'alle', password: '',
-    bre_ueberwachen: false, bre_betrag: '', bre_abschlag: '',
+    zugang_extern: false,
+    bre_ueberwachen: false, bre_betrag: '', bre_abschlag: '', geburtsdatum: '',
   };
 }
 
@@ -52,9 +53,11 @@ function alsForm(mensch) {
     rolle: mensch.rolle || 'lesezugriff',
     lesebereich: mensch.lesebereich || 'alle',
     password: '',
+    zugang_extern: !!mensch.zugang_extern,
     bre_ueberwachen: !!mensch.bre_ueberwachen,
     bre_betrag: mensch.bre_betrag ?? '',
     bre_abschlag: mensch.bre_abschlag ?? '',
+    geburtsdatum: mensch.geburtsdatum ? String(mensch.geburtsdatum).slice(0, 10) : '',
   };
 }
 
@@ -127,6 +130,11 @@ export function MenschDialog({ mensch, open, onOpenChange, vorlage = null, onGes
       setError('Zum Überwachen der Beitragsrückerstattung ist ihre Höhe erforderlich.');
       return;
     }
+    const zugangExtern = !form.ist_tier && form.loginfaehig && form.zugang_extern;
+    if (zugangExtern && !/^[^\s@]+@[^\s@]+$/.test(form.email.trim())) {
+      setError('Für den Zugang von außen ist eine E-Mail-Adresse nötig: an sie schickt Cloudflare den Anmeldecode.');
+      return;
+    }
     if (form.loginfaehig && !mensch?.anmeldename && form.password.length < 6) {
       setError('Für einen neuen Zugang ist ein Passwort mit mindestens 6 Zeichen erforderlich.');
       return;
@@ -148,6 +156,8 @@ export function MenschDialog({ mensch, open, onOpenChange, vorlage = null, onGes
       bre_ueberwachen: breMoeglich ? form.bre_ueberwachen : false,
       bre_betrag: form.bre_betrag !== '' ? Number(form.bre_betrag) : null,
       bre_abschlag: form.bre_abschlag !== '' ? Number(form.bre_abschlag) : null,
+      geburtsdatum: form.geburtsdatum || null,
+      zugang_extern: zugangExtern,
     };
     if (form.password) payload.password = form.password;
     speichern.mutate(payload);
@@ -163,7 +173,12 @@ export function MenschDialog({ mensch, open, onOpenChange, vorlage = null, onGes
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label className="text-xs font-medium">Vollname</label><Input value={form.anzeigename} onChange={(e) => set('anzeigename', e.target.value)} autoFocus /></div>
           <div><label className="text-xs font-medium">Kurzname</label><Input value={form.kurzname} onChange={(e) => { set('kurzname', e.target.value); if (!form.anmeldename || form.anmeldename === form.kurzname) set('anmeldename', e.target.value); }} autoCapitalize="none" /></div>
-          <div className="sm:col-span-2"><label className="text-xs font-medium">E-Mail (optional)</label><Input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} /></div>
+          <div><label className="text-xs font-medium">E-Mail (optional)</label><Input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} /></div>
+          <div>
+            <label className="text-xs font-medium">Geburtsdatum (optional)</label>
+            <Input type="date" min="1900-01-01" max={new Date().toISOString().slice(0, 10)} value={form.geburtsdatum} onChange={(e) => set('geburtsdatum', e.target.value)} />
+          </div>
+          <p className="-mt-1 text-xs text-muted-foreground sm:col-span-2">Das Geburtsdatum hilft der KI, es auf Rezepten und Arztrechnungen nicht mit dem Bezugs- oder Rechnungsdatum zu verwechseln.</p>
         </div>
 
         <div>
@@ -239,6 +254,17 @@ export function MenschDialog({ mensch, open, onOpenChange, vorlage = null, onGes
                   )}
                 </div>
               )}
+              <div className="sm:col-span-2 space-y-1">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={form.zugang_extern} onChange={(e) => set('zugang_extern', e.target.checked)} />
+                  Zugang von außen
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  {form.zugang_extern
+                    ? 'Von unterwegs fragt Cloudflare erst nach einem Code, der an die E-Mail-Adresse oben geht; danach folgt die normale Anmeldung. Wirkt nur, wenn der Zugang von außen eingerichtet ist.'
+                    : 'Nur im Heimnetz anmelden. Einschalten, damit diese Person auch über die Adresse für unterwegs hineinkommt.'}
+                </p>
+              </div>
               <div className="sm:col-span-2"><label className="text-xs font-medium">{mensch?.anmeldename ? 'Neues Passwort (optional)' : 'Passwort'}</label><Input type="password" autoComplete="new-password" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder={mensch?.anmeldename ? 'Leer lassen, um es beizubehalten' : 'Mindestens 6 Zeichen'} /></div>
             </div>
           ) : mensch?.loginfaehig ? (
@@ -314,6 +340,7 @@ function MenschZeile({ mensch }) {
             <span className="text-xs text-muted-foreground">{mensch.kurzname}</span>
             <ZugangBadge mensch={mensch} />
             {mensch.zweiter_faktor && <Badge variant="outline" title="Zwei-Faktor-Anmeldung eingerichtet"><Smartphone className="mr-1 h-3.5 w-3.5" />2FA</Badge>}
+            {mensch.zugang_extern && mensch.loginfaehig && <Badge variant="outline" title="Darf über den Zugang von außen hinein"><Globe className="mr-1 h-3.5 w-3.5" />Außen</Badge>}
             {mensch.archiviert && <Badge variant="secondary">Archiviert</Badge>}
             {mensch.pkv && <Badge variant="outline">PKV{mensch.pkv_satz != null ? ` ${mensch.pkv_satz} %` : ''}</Badge>}
             {mensch.pkv && !mensch.ist_tier && mensch.bre_ueberwachen && <Badge variant="outline" title="Beitragsrückerstattung wird überwacht">BRE</Badge>}

@@ -293,6 +293,20 @@ const EINRICHTUNG_NACH_RESTORE_SQL = `DO $postbuch$ BEGIN
   END IF;
 END $postbuch$;`;
 
+/**
+ * Zugang von außen nach dem Einspielen: aus, bis der Admin ihn ausdrücklich
+ * übernimmt. Läuft das gesicherte System noch (Klon, Umzug), dürfen nicht zwei
+ * Instanzen denselben Tunnel bedienen.
+ */
+const TUNNEL_NACH_RESTORE_SQL = `DO $postbuch$ BEGIN
+  IF to_regclass('postbuch._settings') IS NOT NULL THEN
+    UPDATE postbuch._settings
+       SET value = value || jsonb_build_object('aktiv', false, 'restoreHinweis', true), updated_at = NOW()
+     WHERE key = 'tunnel_zustand' AND jsonb_typeof(value) = 'object'
+       AND COALESCE(value->>'phase', '') NOT IN ('', 'nichts');
+  END IF;
+END $postbuch$;`;
+
 const NACH_RESTORE_SQL = `DO $postbuch$ BEGIN
   IF to_regclass('postbuch._settings') IS NOT NULL THEN
     INSERT INTO postbuch._settings (key, value, updated_at)
@@ -324,6 +338,7 @@ export function adminRestoreCleanupSql(verschluesselung = null, geheimnisse = []
        END IF;
      END $postbuch$;`,
     EINRICHTUNG_NACH_RESTORE_SQL,
+    TUNNEL_NACH_RESTORE_SQL,
     verschluesselungErhaltenSql(verschluesselung),
     NACH_RESTORE_SQL,
   ].filter(Boolean);
@@ -355,6 +370,7 @@ export function setupRestoreCleanupSql({ zusatzDeks = [], geheimnisse = [], host
        END IF;
      END $postbuch$;`,
     EINRICHTUNG_NACH_RESTORE_SQL,
+    TUNNEL_NACH_RESTORE_SQL,
   ];
   // Eine frische Installation hat noch keinen eigenen Schlüsselbund; übernommen
   // werden der des Backups und die Schlüssel einer mitgegebenen Schlüsseldatei.

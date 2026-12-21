@@ -83,65 +83,68 @@ export function AppShell() {
   const angezeigtePdfId = pdfOpen ? pdfPostId : null;
   const outletContext = { showPdf, closePdf, pdfPostId, angezeigtePdfId, refreshPdf };
 
-  if (istMobil) {
-    // Mobil: Kopfleiste, Scrollbereich, Favoritenleiste untereinander. Es
-    // scrollt nur <main> (siehe lib/mobilScroller.js). Kein PdfPanel –
-    // Dokumente zeigt die Detailseite selbst.
-    return (
-      <SeiteProvider>
-        <SeitenstapelProvider>
-          <div className="flex h-dvh flex-col bg-background">
+  // Ein einziger Baum für beide Darstellungen: <main> mit der Seite bleibt beim
+  // Wechsel zwischen schmal und breit an derselben Stelle, damit die Seite
+  // eingehängt bleibt und ihre Eingaben behält (etwa ein halb ausgefüllter
+  // Assistent, wenn das Fenster seine Größe ändert). Mobil: Kopfleiste,
+  // Scrollbereich, Favoritenleiste untereinander; es scrollt nur <main>
+  // (siehe lib/mobilScroller.js), kein PdfPanel – Dokumente zeigt die
+  // Detailseite selbst.
+  return (
+    <SeiteProvider>
+      <SeitenstapelProvider>
+        <div className={istMobil ? 'flex h-dvh flex-col bg-background' : 'flex h-screen overflow-hidden bg-background'}>
+          {istMobil ? (
             <MobilKopfleiste onMenue={() => setMenueOffen(true)} />
+          ) : (
+            <>
+              {/* Decorative faded background logo */}
+              <div
+                className="fixed inset-0 pointer-events-none select-none flex items-center justify-center overflow-hidden"
+                style={{ zIndex: 0 }}
+                aria-hidden="true"
+              >
+                <img
+                  src="/logo.svg"
+                  alt=""
+                  className="w-full h-full object-contain"
+                  style={{ opacity: 0.15, filter: 'grayscale(30%) blur(9px)' }}
+                />
+              </div>
+              <Sidebar />
+            </>
+          )}
+          <div className={istMobil ? 'contents' : 'flex min-w-0 flex-1 flex-col'}>
             <main
-              id={MOBIL_SCROLLER_ID}
-              className="mobil-inhalt relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-safe pt-3"
-              style={{ paddingBottom: isDetailPage ? 'calc(1rem + env(safe-area-inset-bottom, 0px))' : '1rem' }}
+              id={istMobil ? MOBIL_SCROLLER_ID : undefined}
+              className={istMobil
+                ? 'mobil-inhalt relative min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-safe pt-3'
+                : 'flex-1 overflow-auto min-w-0'}
+              style={istMobil
+                ? { paddingBottom: isDetailPage ? 'calc(1rem + env(safe-area-inset-bottom, 0px))' : '1rem' }
+                : { position: 'relative', zIndex: 1 }}
             >
               <Outlet context={outletContext} />
             </main>
             {/* Feste Statuszeile am Rahmen (z. B. ungespeicherte Einstellungen, lib/ungespeichert.jsx) */}
-            <div id={STATUSLEISTE_ID} className="mobil-statuszeile empty:hidden" />
-            <FavoritenLeiste sichtbar={!isDetailPage && !menueOffen} />
-            <MobilMenue offen={menueOffen} onSchliessen={schliesseMenue} />
-            {exitDialog}
-          </div>
-        </SeitenstapelProvider>
-      </SeiteProvider>
-    );
-  }
-
-  return (
-    <SeiteProvider>
-      <SeitenstapelProvider>
-        <div className="flex h-screen overflow-hidden bg-background">
-          {/* Decorative faded background logo */}
-          <div
-            className="fixed inset-0 pointer-events-none select-none flex items-center justify-center overflow-hidden"
-            style={{ zIndex: 0 }}
-            aria-hidden="true"
-          >
-            <img
-              src="/logo.svg"
-              alt=""
-              className="w-full h-full object-contain"
-              style={{ opacity: 0.15, filter: 'grayscale(30%) blur(9px)' }}
+            <div
+              id={STATUSLEISTE_ID}
+              className={istMobil ? 'mobil-statuszeile empty:hidden' : 'empty:hidden overflow-hidden [scrollbar-gutter:stable]'}
+              style={istMobil ? undefined : { position: 'relative', zIndex: 1 }}
             />
           </div>
-          <Sidebar />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <main className="flex-1 overflow-auto min-w-0" style={{ position: 'relative', zIndex: 1 }}>
-              <Outlet context={outletContext} />
-            </main>
-            {/* Feste Statuszeile am Rahmen (z. B. ungespeicherte Einstellungen, lib/ungespeichert.jsx) */}
-            <div id={STATUSLEISTE_ID} className="empty:hidden overflow-hidden [scrollbar-gutter:stable]" style={{ position: 'relative', zIndex: 1 }} />
-          </div>
-          {pdfOpen && pdfPostId && (
+          {istMobil ? (
+            <>
+              <FavoritenLeiste sichtbar={!isDetailPage && !menueOffen} />
+              <MobilMenue offen={menueOffen} onSchliessen={schliesseMenue} />
+            </>
+          ) : (pdfOpen && pdfPostId && (
             <PdfPanel
               postid={pdfPostId}
               refreshKey={pdfKey}
               onClose={pdfCloseableRef.current ? closePdf : undefined}
             />
-          )}
+          ))}
 
           {/* Exit-Bestätigungsdialog (Hardware-Zurück-Taste im PWA-Modus) */}
           {exitDialog}

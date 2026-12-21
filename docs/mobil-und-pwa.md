@@ -155,7 +155,11 @@ Auf dem Handy scannt postbuch.net Papier auch direkt mit der Kamera – siehe
 Das klappt im Browser wie in der installierten App.
 
 Von unterwegs erreicht die installierte App deine Instanz über ein VPN ins
-Heimnetz – siehe [Zugriff von unterwegs](zugriff-von-unterwegs.md).
+Heimnetz oder über den [Zugang von außen](zugriff-von-unterwegs.md#weg-3-zugang-von-außen-über-cloudflare) –
+siehe [Zugriff von unterwegs](zugriff-von-unterwegs.md). Im zweiten Fall installierst du
+die App am besten gleich unter der Adresse für unterwegs: Sie funktioniert auch
+zu Hause, und die App bleibt an die Adresse gebunden, unter der sie installiert
+wurde.
 
 Firefox installiert auf dem Desktop grundsätzlich keine Web-Apps. Unter Android
 bietet Firefox „Zum Startbildschirm hinzufügen" an; die Verknüpfung startet die

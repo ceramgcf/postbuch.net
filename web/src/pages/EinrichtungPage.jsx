@@ -37,6 +37,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Spinner } from '@/components/ui/spinner';
 import ScannerDiscoveryCard from '@/components/settings/ScannerDiscoveryCard';
 import MenschenCard from '@/components/settings/MenschenCard';
+import ZugangVonAussenCard from '@/components/settings/ZugangVonAussenCard';
 import OneDriveSection from '@/components/settings/OneDriveSection';
 import NextcloudCard from '@/components/settings/NextcloudCard';
 import LokalAblageCard from '@/components/settings/LokalAblageCard';
@@ -1012,6 +1013,7 @@ export default function EinrichtungPage() {
     return (
       <div className="space-y-4">
         <StatusZeilen status={status} nur={['menschen']} aktuellerSchritt="menschen" onSchritt={geheZuSchritt} />
+        <ZugangVonAussenCard />
         <p className="text-sm text-muted-foreground">
           Ein Mensch trägt beides: die fachliche Rolle in Dokumenten (Kurzname, PKV/Beihilfe) und
           optional einen Zugang zur Oberfläche. Für den Anfang genügt eine Person.

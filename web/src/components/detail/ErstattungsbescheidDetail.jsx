@@ -9,6 +9,7 @@ import { useDarstellung } from '@/hooks/useDarstellung';
 import { useAuth } from '@/hooks/useAuth';
 import { ListenZeile } from '@/components/listen/ListenZeile';
 import { BescheidBearbeitenDialog } from './BescheidBearbeitenDialog';
+import { VorschlaegeBanner, VorschlagZeile, AbgelehntZeile, SammelperiodeHinweis } from './BescheidVorschlaege';
 
 /** Laufender Hintergrundabgleich eines Bescheids; die Ansicht lädt bis zum Ende selbst nach. */
 export function AbgleichLaeuftHinweis({ children }) {
@@ -54,6 +55,19 @@ export function ErstattungsbescheidDetail({ postid, data, ausstehend, kuerzungen
           </Button>
         </span>
       </div>
+    );
+  }
+
+  function zuordnungsHinweise(ep) {
+    const vorschlag = !ep.arz_postid && !ep.ohne_rechnungsbezug_bestaetigt_am ? data.vorschlaege?.[ep.subid] : null;
+    return (
+      <>
+        {vorschlag && <VorschlagZeile ebPostid={data.postid} subid={ep.subid} vorschlag={vorschlag} gesperrt={!bearbeitbar} />}
+        {!ep.arz_postid && !ep.ohne_rechnungsbezug_bestaetigt_am && (
+          <AbgelehntZeile ebPostid={data.postid} subid={ep.subid} abgelehnt={data.vorschlaege_abgelehnt?.[ep.subid]} gesperrt={!bearbeitbar} />
+        )}
+        <SammelperiodeHinweis ebPostid={data.postid} ep={ep} gesperrt={!bearbeitbar} />
+      </>
     );
   }
 
@@ -115,6 +129,8 @@ export function ErstattungsbescheidDetail({ postid, data, ausstehend, kuerzungen
             )}
           </CardHeader>
           <CardContent className={istMobil ? 'divide-y divide-border/60' : 'space-y-4'}>
+            <VorschlaegeBanner ebPostid={data.postid} einzelpositionen={data.einzelpositionen}
+              vorschlaege={data.vorschlaege} gesperrt={!bearbeitbar} />
             {data.einzelpositionen?.map((ep) => istMobil ? (
               // Mobil: ListenZeile, Zuordnung und Kürzungen darunter
               <ListenZeile
@@ -128,6 +144,7 @@ export function ErstattungsbescheidDetail({ postid, data, ausstehend, kuerzungen
                   <ZuordnungEditor ebPostid={data.postid} ep={ep} gesperrt={kuerzungenAusstehend} />
                   {positionsAktionen(ep)}
                 </div>
+                {zuordnungsHinweise(ep)}
                 <Positionsbeleg ep={ep} />
                 <KuerzungEditor ebPostid={data.postid} ep={ep} kostentraeger={data.kostentraeger} gesperrt={kuerzungenAusstehend} />
               </ListenZeile>
@@ -138,6 +155,7 @@ export function ErstattungsbescheidDetail({ postid, data, ausstehend, kuerzungen
                   <ZuordnungEditor ebPostid={data.postid} ep={ep} gesperrt={kuerzungenAusstehend} />
                   {positionsAktionen(ep)}
                 </div>
+                {zuordnungsHinweise(ep)}
                 <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-2 text-sm">
                   <div>
                     <dt className="text-muted-foreground text-xs">Person</dt>

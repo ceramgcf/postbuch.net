@@ -62,6 +62,15 @@ export function scanFehlgeschlagen(jobId, meldung) {
 }
 
 /**
+ * Der Aufruf lieferte nichts, weil der Scan-Dienst die Sitzung schon selbst
+ * abgeschlossen hat. Deren Datei läuft bereits als eigener Auftrag; dieser
+ * Scan-Job endet ohne Fehler.
+ */
+export function scanBereitsAbgeschlossen(jobId) {
+  if (vorgaenge.has(jobId)) beende(jobId, null);
+}
+
+/**
  * Der Cleaner hat eine Datei angemeldet; ihr Verarbeitungsauftrag übernimmt.
  * Sind alle Dateien des Scans angemeldet, endet der Scan-Job.
  */

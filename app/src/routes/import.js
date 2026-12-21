@@ -55,7 +55,7 @@ import * as tracker from '../jobs/tracker.js';
 import { loadDynamicSettings } from '../config.js';
 import { quelleAusCapabilities, quelleFuerEndpunkt } from '../lib/scanner-capabilities.js';
 import { requireAdmin } from '../middleware/auth.js';
-import { starteScanVorgang, scanGeliefert, scanFehlgeschlagen } from '../jobs/scan-vorgang.js';
+import { starteScanVorgang, scanGeliefert, scanFehlgeschlagen, scanBereitsAbgeschlossen } from '../jobs/scan-vorgang.js';
 import { starteStapel, verwirfLeerenStapel, stapelAusPdf, StapelGrenzeError } from '../service/stapel.js';
 import { scannerFetch, scannerFehlertext, getScannerToken, erneuereScannerToken } from '../lib/scanner-dienst.js';
 
@@ -205,6 +205,21 @@ async function proxyScannerCall(req, res, { sichtbar = false, stapelId = null } 
   const bodyText = await response.text();
   let data;
   try { data = JSON.parse(bodyText); } catch { data = null; }
+
+  // Nach einer Minute ohne neue Seite schließt der Scan-Dienst eine
+  // Flachbett-Sitzung selbst ab; ihr PDF wird dann schon verarbeitet. Ein
+  // späteres „Abschließen“ findet keine Sitzung mehr. Das ist kein Fehler und
+  // erst recht kein veralteter Scan-Dienst.
+  if (response.status === 404 && endpoint === 'flatbed/session/finish') {
+    if (scanJobId) scanBereitsAbgeschlossen(scanJobId);
+    res.status(409).json({
+      error: 'Die Sitzung war schon abgeschlossen: Nach einer Minute ohne neue Seite schließt der Scan-Dienst sie selbst ab. '
+        + 'Die eingelesenen Seiten werden bereits verarbeitet, den Fortschritt siehst du unter Logs → Jobs. '
+        + 'Ein eingegebener Hinweis wurde dabei nicht übernommen.',
+      code: 'sitzung-abgeschlossen',
+    });
+    return false;
+  }
 
   if (!response.ok) {
     const meldung = response.status === 404
