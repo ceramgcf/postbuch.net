@@ -80,7 +80,8 @@ eigenen Dokumente sieht, bekommt keinen Personenfilter.
 Darunter stehen **Banner**, die nur bei Bedarf erscheinen und jeweils direkt zur
 Lösung verlinken:
 
-- kein Backup aktiv
+- kein Backup aktiv oder seit mindestens 24 Stunden keine fällige automatische
+  Sicherung gelungen
 - KI-Konfiguration fehlerhaft: Provider nicht erreichbar oder ein eingestelltes
   Modell wird vom Provider nicht mehr gelistet (der Link führt Admins in die
   KI-Einstellungen)

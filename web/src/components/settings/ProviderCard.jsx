@@ -44,6 +44,10 @@ const TYP_LABEL = {
   subscription: 'Abo',
 };
 
+// Eingebaute Cloud-Anbieter, die nur einen API-Key brauchen (Bedrock braucht
+// zusätzlich eine Region und bleibt der Zeile in der Liste vorbehalten).
+const SCHNELLSTART = ['anthropic', 'openai', 'mistral'];
+
 function ProviderRow({ p, health, ladend, capKeys, onEdit, onTested }) {
   const [testFehler, setTestFehler] = useState('');
   const [testOk, setTestOk] = useState(null);
@@ -149,8 +153,7 @@ export default function ProviderCard({ health, ladend, sprachmodellBereit, onCha
   });
 
   const providers = data?.providers || [];
-  const openaiProvider = providers.find((p) => p.id === 'openai');
-  const openaiKonfiguriert = health?.providers?.openai?.configured ?? openaiProvider?.hatKey;
+  const cloudAnbieter = SCHNELLSTART.map((id) => providers.find((p) => p.id === id)).filter(Boolean);
   // Der Hinweis gilt nur, solange gar kein Sprachmodell da ist. Eine laufende
   // lokale KI oder ein anderer eingerichteter Provider zählt genauso.
   const sprachmodellDa = sprachmodellBereit === true || ladend?.lokal === true || providers.some((p) => !p.nurEmbedding && p.aktiv !== false
@@ -178,23 +181,27 @@ export default function ProviderCard({ health, ladend, sprachmodellBereit, onCha
         </CardDescription>
       </CardHeader>
       <CardContent className="pt-0">
-        {/* Der mit Abstand häufigste Einstieg: OpenAI ist schon als Zeile da,
-            geht darin aber unter — "Hinzufügen" legt sonst ein funktionsarmes
+        {/* Der häufigste Einstieg: Die Cloud-Anbieter sind schon als Zeilen da,
+            gehen darin aber unter – "Hinzufügen" legt sonst ein funktionsarmes
             Duplikat an, statt den Nutzer zum Bearbeiten-Symbol der bestehenden
             Zeile zu führen. */}
-        {!isLoading && openaiProvider && !openaiKonfiguriert && !sprachmodellDa && (
-          <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
+        {!isLoading && cloudAnbieter.length > 0 && !sprachmodellDa && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2.5">
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles className="h-4 w-4 shrink-0 text-primary" />
               <p className="text-xs text-foreground/90">
-                <span className="font-medium">Noch kein KI-Provider eingerichtet.</span> OpenAI ist
-                bereits als eingebauter Provider vorhanden – nur der API-Key fehlt noch.
+                <span className="font-medium">Noch kein KI-Provider eingerichtet.</span> Diese
+                Anbieter sind schon eingebaut – es fehlt nur der API-Key.
               </p>
             </div>
-            <Button size="sm" className="h-7 text-xs shrink-0"
-                    onClick={() => setDialog({ provider: openaiProvider })}>
-              OpenAI einrichten
-            </Button>
+            <div className="flex flex-wrap gap-1.5">
+              {cloudAnbieter.map((p) => (
+                <Button key={p.id} size="sm" variant="outline" className="h-7 text-xs"
+                        onClick={() => setDialog({ provider: p })}>
+                  {p.label}
+                </Button>
+              ))}
+            </div>
           </div>
         )}
         {isLoading ? (

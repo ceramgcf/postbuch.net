@@ -10,6 +10,7 @@ import {
 } from '@/hooks/usePostbuch';
 import { useUndoHistory } from '@/hooks/useUndoHistory';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl } from '@/lib/betrag';
 import { positionToken } from '@/lib/erstattung';
 import { SymLinkButton } from './SymLinkButton';
 import { KuerzungStatusActions } from './KuerzungStatusActions';
@@ -44,8 +45,8 @@ function KuerzungFormDialog({ open, onOpenChange, ebPostid, ep, kuerzung }) {
 
   function save() {
     setError(null);
-    const betragNum = parseFloat(String(betrag).replace(',', '.'));
-    if (!Number.isFinite(betragNum)) { setError('Bitte einen gültigen Betrag angeben.'); return; }
+    const betragNum = leseZahl(betrag);
+    if (betragNum === null || Number.isNaN(betragNum)) { setError('Bitte einen gültigen Betrag angeben.'); return; }
     const data = {
       kuerzungsbetrag: betragNum,
       begruendung: begruendung.trim() || null,

@@ -39,6 +39,7 @@ function DocumentLoadingIndicator() {
 const BR_ARC = 29;
 const BR_MAIN = 29;
 const UNTEN = 16;
+const ueberHomeBalken = (px) => `calc(${px}px + env(safe-area-inset-bottom, 0px))`;
 
 /**
  * Touch-PDF-Viewer des Mobil-Layouts. Füllt die Fläche unter der Kopfleiste
@@ -493,7 +494,7 @@ export function DokumentViewer({ postid, hasPdf }) {
             style={{
               position: 'absolute',
               left,
-              bottom,
+              bottom: ueberHomeBalken(bottom),
               zIndex: 10002,
               width: brArc * 2,
               height: brArc * 2,
@@ -531,7 +532,7 @@ export function DokumentViewer({ postid, hasPdf }) {
         title={isViewTransformed ? 'Ansicht zurücksetzen' : menuOpen ? 'Abbrechen' : 'Aktionen'}
         style={{
           position: 'absolute',
-          bottom: `calc(${unten}px + env(safe-area-inset-bottom, 0px))`,
+          bottom: ueberHomeBalken(unten),
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 10003,
@@ -568,7 +569,7 @@ export function DokumentViewer({ postid, hasPdf }) {
       {rotateError && (
         <div style={{
           position: 'absolute',
-          bottom: unten + brMain * 2 + 14,
+          bottom: ueberHomeBalken(unten + brMain * 2 + 14),
           left: 0, right: 0,
           display: 'flex', justifyContent: 'center',
           zIndex: 10003,

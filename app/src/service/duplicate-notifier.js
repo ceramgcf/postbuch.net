@@ -3,7 +3,7 @@
  *
  * Wählt automatisch den richtigen Modus:
  *   - Bot konfiguriert → Embed mit drei Buttons (native Interactions)
- *   - Nur Webhook → Embed mit Magic-Link
+ *   - Nur Webhook → Embed mit Link zur Vergleichsansicht (Anmeldung nötig)
  *   - Nichts konfiguriert → nur Push
  *
  * Läuft die Frist ab, werden beide Dokumente behalten (jobs/duplicate-timeout-job.js).
@@ -12,9 +12,9 @@
  */
 
 import * as discord from '../lib/discord.js';
-import { sign as signToken } from '../lib/decision-token.js';
 import { loadDynamicSettings } from '../config.js';
 import { sendPushToAllUsers } from '../lib/webpush.js';
+import { formatDatum } from '../lib/datum.js';
 
 const TIMEOUT_MIN_DEFAULT = 10080; // 7 Tage
 
@@ -53,7 +53,7 @@ export async function requestDecision({ jobId, reservedPostID, dup, extractedDat
     title: '⚠️ Duplikat-Verdacht',
     color: 0xf59e0b, // amber
     description:
-      `Dokument **"${pb.betreff || '(kein Betreff)'}"** vom ${pb.briefdatum || '(kein Datum)'}\n` +
+      `Dokument **"${pb.betreff || '(kein Betreff)'}"** vom ${formatDatum(pb.briefdatum) || '(kein Datum)'}\n` +
       `scheint ein Duplikat von **${dup.match?.postid}** ("${dup.match?.betreff || '–'}") zu sein.\n\n` +
       `**Neue reservierte ID:** \`${reservedPostID}\`\n` +
       `**Ähnlichkeit:** ${similarityPct}%\n` +
@@ -62,7 +62,7 @@ export async function requestDecision({ jobId, reservedPostID, dup, extractedDat
       `\n⏱️ Keine Entscheidung innerhalb von ${fristText} → **beide Dokumente werden behalten**\n(Frist: ${expiresStr})`,
     fields: [
       { name: 'Bestehendes Dokument', value: dup.match?.webUrl ? `[${dup.match.postid} öffnen](${dup.match.webUrl})` : dup.match?.postid || '–', inline: true },
-      { name: 'Neues Dokument', value: onedriveWeburl ? `[Auf OneDrive ansehen](${onedriveWeburl})` : '(kein Link)', inline: true },
+      { name: 'Neues Dokument', value: onedriveWeburl ? `[In der Ablage ansehen](${onedriveWeburl})` : '(kein Link)', inline: true },
     ],
     footer: { text: `Job-ID: ${jobId}` },
     timestamp: new Date().toISOString(),
@@ -96,21 +96,11 @@ export async function requestDecision({ jobId, reservedPostID, dup, extractedDat
     return messageId;
   }
 
-  // ─── Webhook-Modus: Magic-Link ───
+  // ─── Webhook-Modus: Link zur Vergleichsansicht ───
   if (s.discord_webhook_url) {
-    const exp = Math.floor(expiresAt.getTime() / 1000);
-    let magicLink = null;
-    try {
-      const token = await signToken({ jobId, exp });
-      const host = s.app_host;
-      magicLink = host ? `${host}/entscheidung/${jobId}?token=${token}` : null;
-    } catch {
-      magicLink = null;
-    }
-
     const webhookEmbed = {
       ...embed,
-      description: embed.description + (magicLink ? `\n\n🔗 [Entscheidung im Dashboard treffen](${magicLink})` : ''),
+      description: embed.description + (s.app_host ? `\n\n🔗 [Dokumente vergleichen und entscheiden](${vergleichUrl(s, jobId)})` : ''),
     };
 
     await discord.sendEmbed({ embed: webhookEmbed, settings: s });
@@ -123,15 +113,16 @@ export async function requestDecision({ jobId, reservedPostID, dup, extractedDat
   return null;
 }
 
+function vergleichUrl(s, jobId) {
+  return `${(s?.app_host || '').replace(/\/$/, '')}/import/duplikat/${encodeURIComponent(jobId)}`;
+}
+
 function _sendDuplicatePush(s, reservedPostID, pb, similarityPct, jobId) {
-  const appHost = (s?.app_host || '').replace(/\/$/, '');
-  const pfad = `/import/duplikat/${encodeURIComponent(jobId)}`;
-  const url = appHost ? `${appHost}${pfad}` : pfad;
   sendPushToAllUsers({
     title: '⚠️ Duplikatverdacht – bitte vergleichen',
     body: `"${pb.betreff || '(kein Betreff)'}" · ${similarityPct}% Übereinstimmung · ID: ${reservedPostID}`,
     tag: `dup-${jobId}`,
-    url,
+    url: vergleichUrl(s, jobId),
     requireInteraction: true,
   }, { category: 'duplicate' }).catch((e) => console.warn('[duplicate-notifier] Push-Fehler:', e.message));
 }

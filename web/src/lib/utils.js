@@ -24,12 +24,17 @@ export function formatCurrency(value) {
   }).format(value);
 }
 
+/** Heutiger Kalendertag in Ortszeit als YYYY-MM-DD. */
+export function heuteISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function daysOverdue(faelligkeit) {
   if (!faelligkeit) return null;
   // Compare date strings directly (YYYY-MM-DD) to avoid UTC offset issues
   const dueStr = faelligkeit.slice(0, 10);
-  const d = new Date();
-  const nowStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const nowStr = heuteISO();
   if (dueStr >= nowStr) return null;
   const due = new Date(dueStr + 'T00:00:00');
   const now = new Date(nowStr + 'T00:00:00');

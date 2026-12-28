@@ -35,12 +35,17 @@ let _pollInterval = null;
 const POLL_FEHLER_ESKALATION = 3;
 let _pollFehlerInFolge = 0;
 
+// Während einer anhaltenden Störung genügt eine Zeile pro Stunde.
+const FEHLERMELDUNG_ABSTAND_MS = 60 * 60 * 1000;
+let _letzteFehlermeldung = 0;
+
 function meldePollFehler(err) {
   _pollFehlerInFolge++;
   console.error('[onedrive-watcher] Poll-Fehler:', err.message);
   if (_pollFehlerInFolge < POLL_FEHLER_ESKALATION) {
     appLog('WARN', 'onedrive-watcher', `Poll-Fehler (${_pollFehlerInFolge}. Versuch): ${err.message}`);
-  } else {
+  } else if (Date.now() - _letzteFehlermeldung >= FEHLERMELDUNG_ABSTAND_MS) {
+    _letzteFehlermeldung = Date.now();
     appLog('ERROR', 'onedrive-watcher',
       `Poll-Fehler seit ${_pollFehlerInFolge} Durchläufen in Folge: ${err.message}`);
   }
@@ -52,6 +57,7 @@ function meldePollErfolg() {
       `Eingangs-Polling wieder erfolgreich (nach ${_pollFehlerInFolge} Fehlversuchen).`);
   }
   _pollFehlerInFolge = 0;
+  _letzteFehlermeldung = 0;
 }
 
 /**

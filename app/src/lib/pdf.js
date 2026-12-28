@@ -19,7 +19,42 @@ const execFileAsync = promisify(execFile);
 // Ghostscript-Läufe sind die rechenlastigen Schritte; sie teilen sich die
 // Rechenplätze (lib/ressourcen.js) mit allen übrigen Dokumenten.
 const ghostscript = (args, opts, platz) => mitRechenplatz(() => execFileAsync('gs', args, opts), platz);
+// Leicht beschädigte PDFs repariert qpdf und meldet das als Warnung (Exitcode 3);
+// das Ergebnis ist trotzdem vollständig.
+const qpdf = (args) => execFileAsync('qpdf', ['--no-warn', '--warning-exit-0', ...args]);
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+/**
+ * Öffnet ein PDF mit pdf-lib. Scheitert das, bereitet qpdf es vorher auf: PDFs
+ * mit reinem Besitzerkennwort (Druck- oder Änderungssperre, ohne Kennwort
+ * lesbar) werden entschlüsselt, beschädigte repariert.
+ * @param {Buffer} pdfBuffer
+ * @returns {Promise<PDFDocument>}
+ */
+export async function ladePdf(pdfBuffer) {
+  let ladeFehler;
+  try {
+    return await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  } catch (err) {
+    ladeFehler = err;
+  }
+  const id = randomUUID();
+  const inputPath  = `/tmp/pdfdec-in-${id}.pdf`;
+  const outputPath = `/tmp/pdfdec-out-${id}.pdf`;
+  try {
+    await writeFile(inputPath, pdfBuffer);
+    await qpdf(['--decrypt', inputPath, outputPath]);
+    return await PDFDocument.load(await readFile(outputPath), { updateMetadata: false });
+  } catch (err) {
+    if (/invalid password/i.test(`${err?.stderr || ''} ${err?.message || ''}`)) {
+      throw new Error('Das PDF ist mit einem Kennwort geschützt und kann nicht geöffnet werden.');
+    }
+    throw ladeFehler;
+  } finally {
+    await unlink(inputPath).catch(() => {});
+    await unlink(outputPath).catch(() => {});
+  }
+}
 
 /**
  * Rotiert ein PDF um die angegebene Gradanzahl im Uhrzeigersinn.
@@ -38,7 +73,7 @@ export async function rotatePdf(pdfBuffer, degrees) {
 
   try {
     await writeFile(inputPath, pdfBuffer);
-    await execFileAsync('qpdf', [`--rotate=+${degrees % 360}`, inputPath, outputPath]);
+    await qpdf([`--rotate=+${degrees % 360}`, inputPath, outputPath]);
     return await readFile(outputPath);
   } finally {
     await unlink(inputPath).catch(() => {});
@@ -196,7 +231,7 @@ export function zaehleTextausgaben(inhalt, zaehler = { sichtbar: 0, unsichtbar: 
  */
 export async function istScanMitOcrEbene(pdfBuffer) {
   try {
-    const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false, ignoreEncryption: true });
+    const doc = await ladePdf(pdfBuffer);
     const zaehler = { sichtbar: 0, unsichtbar: 0 };
     let bytes = 0;
     const gesehen = new Set();
@@ -257,7 +292,6 @@ export async function extractTextLayer(pdfBuffer, { abSeite = 1, bisSeite = null
     await ghostscript([
       '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
       '-sDEVICE=txtwrite',
-      ...(abSeite > 1 ? [`-dFirstPage=${Math.floor(abSeite)}`] : []),
       ...(bisSeite >= 1 ? [`-dLastPage=${Math.floor(bisSeite)}`] : []),
       `-sOutputFile=${outputPath}`,
       inputPath,
@@ -297,6 +331,12 @@ function extFuerDevice(device) {
   return device.startsWith('jpeg') ? 'jpg' : 'png';
 }
 
+// Ghostscript verkleinert eingebettete Bilder ohne Mittelung: Beim Scan fallen
+// ganze Pixelreihen weg, und aus einer 3 wird eine 5. Deshalb wird mit dem
+// Dreifachen gerastert und vom Ausgabegerät gemittelt. Die Bildgröße bleibt
+// gleich, das Modell liest also genauso lange.
+const RASTER_GLAETTUNG = 3;
+
 /**
  * Rendert die ersten Seiten eines PDFs zu Rasterbildern — für Provider, die
  * Bilder verstehen, aber keinen PDF-Datei-Block annehmen (lokale Vision-
@@ -328,7 +368,7 @@ export async function renderPdfToImages(pdfBuffer, {
   prio,
 } = {}) {
   if (!RASTER_DEVICES.includes(device)) throw new Error(`Unbekanntes Raster-Device: ${device}`);
-  const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const doc = await ladePdf(pdfBuffer);
   const seitenGesamt = doc.getPageCount();
   if (strikt && seitenGesamt > maxSeiten) {
     throw new Error(`PDF hat ${seitenGesamt} Seiten (Limit ${maxSeiten}) — zu lang für den Bildpfad.`);
@@ -359,7 +399,8 @@ export async function renderPdfToImages(pdfBuffer, {
     await ghostscript([
       '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
       `-sDEVICE=${device}`,
-      `-r${dpi}`,
+      `-r${dpi * RASTER_GLAETTUNG}`,
+      `-dDownScaleFactor=${RASTER_GLAETTUNG}`,
       '-dFirstPage=1', `-dLastPage=${seitenZuRendern}`,
       '-dUseCropBox',
       '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4',
@@ -452,7 +493,6 @@ export async function erkenneScanMitTextebene(pdfBuffer) {
     await ghostscript([
       '-q', '-dNOPAUSE', '-dBATCH', '-dSAFER',
       '-sDEVICE=txtwrite',
-      ...(abSeite > 1 ? [`-dFirstPage=${Math.floor(abSeite)}`] : []),
       `-sOutputFile=${outputPath}`,
       inputPath,
     ]);
@@ -467,7 +507,7 @@ export async function erkenneScanMitTextebene(pdfBuffer) {
 
   // 2. Seitenfüllendes Scan-Bild via pdf-lib (Bild-XObjects + Pixelmaße)
   try {
-    const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+    const doc = await ladePdf(pdfBuffer);
     for (const page of doc.getPages()) {
       let res;
       try { res = page.node.Resources(); } catch { /* ignore */ }
@@ -534,7 +574,7 @@ export async function convertToGrayscale(pdfBuffer, targetFormat = 'a4') {
     // MediaBox, NOT the visually-rotated dimensions. A landscape page stored as
     // portrait + Rotate=90 would be fitted at ~70% scale → appears A7/A8 sized.
     // After --flatten-rotation, MediaBox == true visual dimensions, Rotate is gone.
-    await execFileAsync('qpdf', ['--flatten-rotation', inputPath, flatPath]);
+    await qpdf(['--decrypt', '--flatten-rotation', inputPath, flatPath]);
 
     // Step 2: Detect visual orientation from the effective visible area.
     // Use getCropBox() rather than getSize()/getMediaBox() because the scan
@@ -542,7 +582,7 @@ export async function convertToGrayscale(pdfBuffer, targetFormat = 'a4') {
     // A4 MediaBox) without changing the MediaBox itself.  getCropBox() falls
     // back to MediaBox when no CropBox is present (e.g. photo uploads).
     const flatBuf = await readFile(flatPath);
-    const srcDoc  = await PDFDocument.load(flatBuf, { updateMetadata: false });
+    const srcDoc  = await ladePdf(flatBuf);
     const { width: vw, height: vh } = srcDoc.getPage(0).getCropBox();
     const isLandscape = vw > vh;
 
@@ -595,7 +635,7 @@ export async function convertToGrayscale(pdfBuffer, targetFormat = 'a4') {
  * @returns {Promise<Buffer>}
  */
 export async function selectPages(pdfBuffer, von, bis) {
-  const src = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const src = await ladePdf(pdfBuffer);
   const seitenGesamt = src.getPageCount();
   const start = Math.max(1, von);
   const ende = Math.min(seitenGesamt, bis);
@@ -618,7 +658,7 @@ export async function selectPages(pdfBuffer, von, bis) {
  * @returns {Promise<Buffer[]>} je Seite ein einseitiges PDF, in Seitenreihenfolge
  */
 export async function splitPages(pdfBuffer) {
-  const src = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const src = await ladePdf(pdfBuffer);
   const seiten = [];
   for (let i = 0; i < src.getPageCount(); i++) {
     const out = await PDFDocument.create();
@@ -651,7 +691,7 @@ export async function mergePdfs(pdfBuffers) {
       inputPaths.push(p);
     }
     // qpdf --empty --pages <file1> <file2> ... -- <output>
-    await execFileAsync('qpdf', [
+    await qpdf([
       '--empty', '--pages', ...inputPaths, '--', outputPath
     ]);
     return await readFile(outputPath);
@@ -668,7 +708,7 @@ export async function mergePdfs(pdfBuffers) {
  * @returns {Promise<number>}
  */
 export async function countPdfPages(pdfBuffer) {
-  const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const doc = await ladePdf(pdfBuffer);
   return doc.getPageCount();
 }
 
@@ -695,7 +735,7 @@ export async function addPdfLinkAnnotations(pdfBuffer, annotations) {
   // Abbruch wenn keine nutzbaren Annotationen vorhanden
   if (!annotations || annotations.every(a => a === null)) return pdfBuffer;
 
-  const pdfDoc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const pdfDoc = await ladePdf(pdfBuffer);
   const pages  = pdfDoc.getPages();
 
   for (const ann of annotations) {
@@ -795,7 +835,7 @@ const PRUEFANLAGE_BAND_H = 26; // pt — Kopfbereich, überdeckt nie Originalinh
  * @returns {Promise<Buffer>} gekennzeichnete Kopie, gleiche Seitengröße je Seite wie das Original
  */
 export async function kennzeichnePruefanlage(pdfBuffer, { referenz, hinweisZeilen = PRUEFANLAGE_HINWEIS } = {}) {
-  const srcDoc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const srcDoc = await ladePdf(pdfBuffer);
   const srcPages = srcDoc.getPages();
   if (srcPages.length === 0) throw new Error('kennzeichnePruefanlage: PDF ohne Seiten');
 

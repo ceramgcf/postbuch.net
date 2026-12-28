@@ -32,7 +32,7 @@
 
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
-import { release as kernelVersion } from 'node:os';
+import { release as kernelVersion, uptime } from 'node:os';
 import path from 'node:path';
 
 export const UPDATE_DIR = process.env.POSTBUCH_UPDATE_DIR || '/data/update';
@@ -43,6 +43,33 @@ export const UPDATE_ANFORDERUNG_PROTOKOLL = 1;
 
 /** Ab wann gilt ein Heartbeat als veraltet ⇒ „kein Agent vorhanden"? */
 const HEARTBEAT_MAX_ALTER_MS = 10 * 60 * 1000;
+
+/**
+ * Nach dem Einschalten oder Aufwachen des Rechners meldet sich der Agent erst
+ * nach rund zwei Minuten. So lange gilt der bekannte Agent weiter als vorhanden.
+ */
+const ANLAUF_MS = 5 * 60 * 1000;
+const TAKT_MS = 30 * 1000;
+let letzterTakt = Date.now();
+let aufgewachtAm = 0;
+
+/** Springt die Uhr zwischen zwei Takten weiter als zwei Minuten, hat der Rechner geschlafen. */
+function taktPruefen(jetzt = Date.now()) {
+  if (jetzt - letzterTakt > 2 * 60 * 1000) aufgewachtAm = jetzt;
+  letzterTakt = jetzt;
+}
+setInterval(taktPruefen, TAKT_MS).unref();
+
+/** Läuft der Rechner erst seit Kurzem (wieder)? `uptime()` ist auch im Container die des Hosts. */
+export function rechnerLaeuftAn({ jetzt = Date.now(), laufzeitMs = uptime() * 1000 } = {}) {
+  taktPruefen(jetzt);
+  return laufzeitMs < ANLAUF_MS || jetzt - aufgewachtAm < ANLAUF_MS;
+}
+
+/** Gilt der Heartbeat als aktuell? */
+export function heartbeatGilt(t, { jetzt = Date.now(), laeuftAn = false } = {}) {
+  return Number.isFinite(t) && (jetzt - t < HEARTBEAT_MAX_ALTER_MS || laeuftAn);
+}
 
 /** Ab wann darf der Agent eine Anforderung nicht mehr ausführen? */
 export const ANFORDERUNG_MAX_ALTER_MIN = 10;
@@ -121,7 +148,7 @@ export function windowsFirewallMitLuecken(fw, httpsAktiv, httpsPort) {
  * Ist ein Host-Agent vorhanden und aktuell?
  *
  * „Vorhanden" heißt: `agent.json` existiert, die Protokollversion passt und der
- * Heartbeat ist jünger als 10 Minuten. Ein einmal installierter, aber
+ * Heartbeat ist jünger als 10 Minuten oder der Rechner läuft gerade erst an. Ein einmal installierter, aber
  * gestoppter Timer soll die GUI nicht dazu bringen, einen Installieren-Button
  * anzubieten, der nie abgeholt wird.
  *
@@ -140,7 +167,7 @@ export async function leseAgentStatus() {
 
   const letzterLaufAm = typeof o.letzterLaufAm === 'string' ? o.letzterLaufAm : null;
   const t = letzterLaufAm ? Date.parse(letzterLaufAm) : NaN;
-  const frisch = Number.isFinite(t) && Date.now() - t < HEARTBEAT_MAX_ALTER_MS;
+  const frisch = heartbeatGilt(t, { laeuftAn: rechnerLaeuftAn() });
 
   return {
     vorhanden: frisch,
@@ -184,7 +211,7 @@ export async function leseAgentStatus() {
 const CAPABILITIES = [
   'update', 'zielversion', 'netzwerk', 'module', 'embedding', 'port', 'freigabe',
   'postgres-umzug', 'lokalki', 'entfernen', 'stack', 'ablage', 'duckdns-schalter',
-  'tunnel',
+  'tunnel', 'lokalki-modelle',
 ];
 
 const STACK_DIENSTE = [
@@ -194,6 +221,7 @@ const STACK_DIENSTE = [
 ];
 const ZAHL = (v, max = Number.MAX_SAFE_INTEGER) => (Number.isSafeInteger(v) && v >= 0 && v <= max ? v : null);
 const KURZ = (v, re) => (typeof v === 'string' && re.test(v) ? v : null);
+const LOKAL_WAHL_RE = /^(gemma|glimmer)$/;
 
 /**
  * Validiert den Stack-Teil des Heartbeats (Reiter „Stack“). Kommt von
@@ -229,6 +257,12 @@ function leseStack(st) {
     } : null,
     vorhandenBytes: ZAHL(l.vorhandenBytes),
     vollstaendig: l.vollstaendig === true,
+    // Ab Agent 2.13: gewähltes Modell und Stand je Modell.
+    wahl: KURZ(l.wahl, LOKAL_WAHL_RE),
+    modelle: Array.isArray(l.modelle) ? l.modelle
+      .filter((m) => m && KURZ(m.wahl, LOKAL_WAHL_RE))
+      .slice(0, 8)
+      .map((m) => ({ wahl: m.wahl, bytes: ZAHL(m.bytes), vorhandenBytes: ZAHL(m.vorhandenBytes) })) : null,
   } : null;
   return { gpu, dienste, lokalki, platteFreiBytes: ZAHL(st.platteFreiBytes), ramMiB: ZAHL(st.ramMiB, 10_000_000) };
 }

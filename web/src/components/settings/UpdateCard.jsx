@@ -163,6 +163,8 @@ export default function UpdateCard() {
   const verfuegbar = data?.updateVerfuegbar;
   const sicherheit = verfuegbar && data?.sicherheitsrelevant;
   const agentDa = data?.agent?.vorhanden && data?.agent?.schreibbar;
+  // Eingerichtet, aber seit Längerem ohne Meldung.
+  const agentStumm = !data?.agent?.vorhanden && !!data?.agent?.letzterLaufAm;
   const quelleKonfiguriert = data?.bezugsquelleKonfiguriert;
 
   return (
@@ -261,12 +263,15 @@ export default function UpdateCard() {
           {verfuegbar && !agentDa && (
             <div className="rounded-md border border-border bg-muted/30 p-3 space-y-2">
               <p className="text-xs font-medium flex items-center gap-1.5">
-                <Terminal className="h-3.5 w-3.5" />Automatische Updates sind nicht eingerichtet
+                <Terminal className="h-3.5 w-3.5" />
+                {agentStumm ? 'Der Update-Agent meldet sich nicht' : 'Automatische Updates sind nicht eingerichtet'}
               </p>
               <p className="text-xs text-muted-foreground">
                 {data.agent?.vorhanden && !data.agent?.schreibbar
                   ? 'Auf dem Server läuft ein Update-Agent, er darf aber nicht in das Übergabeverzeichnis schreiben.'
-                  : 'postbuch.net aktualisiert sich nicht selbst. Führe diesen Befehl auf dem Server aus:'}
+                  : agentStumm
+                    ? `Zuletzt gemeldet am ${new Date(data.agent.letzterLaufAm).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })} Uhr. Bis er wieder läuft, startest du das Update auf dem Server mit diesem Befehl:`
+                    : 'postbuch.net aktualisiert sich nicht selbst. Führe diesen Befehl auf dem Server aus:'}
               </p>
               <div className="flex items-center gap-2">
                 <code className="flex-1 min-w-0 truncate rounded bg-background px-2 py-1 text-[11px] font-mono">

@@ -16,8 +16,11 @@
  */
 
 import os from 'node:os';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { permanentError } from './llm/registry.js';
 import { devFeatureUnlocked } from './dev-gate.js';
+import { TIMEOUT_COMPLETION_MS } from './net-guard.js';
+import { mitRessource, PRIO } from './ressourcen.js';
 import { resolveThinkingPolicy, thinkingAus } from './llm/thinking-policy.js';
 
 // ── Subprozess-Concurrency-Guard ──────────────────────────────────────────
@@ -30,23 +33,30 @@ import { resolveThinkingPolicy, thinkingAus } from './llm/thinking-policy.js';
 // 1. Cross-Session-Mutex (genau 1 gleichzeitiger Subprozess systemweit, auch
 //    über verschiedene Chat-Nutzer/-Tabs UND die Dokument-Pipeline hinweg —
 //    alle Aufrufer laufen über callClaudeSubscription/streamClaudeSubscriptionAgent).
-// 2. Reentrancy-Flag: der Haupt-Agent-Lauf (streamClaudeSubscriptionAgent)
+// 2. Reentrancy-Kennung: der Haupt-Agent-Lauf (streamClaudeSubscriptionAgent)
 //    IST bereits der eine erlaubte Subprozess. Ruft er intern sein eigenes
 //    Vision-Tool auf (get_document_pdf_vision → callClaudeSubscription), darf
 //    das NICHT auf den Mutex warten (der Hauptlauf hält ihn ja gerade selbst
 //    → Deadlock), sondern muss seitwärts auf die reguläre Anthropic-API
 //    ausweichen. Das übernimmt lib/llm.js callModel() anhand von
 //    isInsideAgentSubprocess() — kein Sonderfall-Code im Tool-Handler nötig.
-let mutexTail = Promise.resolve();
-function withSubprocessSlot(fn) {
-  const run = mutexTail.then(fn, fn);
-  mutexTail = run.then(() => {}, () => {});
-  return run;
+//    Die Kennung gilt nur für die Aufrufkette des Werkzeugs: Gleichzeitige
+//    Aufrufe der Dokument-Pipeline warten regulär auf den Mutex.
+//
+// Wer hier wartet, darf keinen Platz des KI-Servers belegen (lib/ressourcen.js):
+// Das Werkzeug des laufenden Chats braucht dort selbst einen.
+function withSubprocessSlot(fn, { prio, abgebrochen, abbruchFehler } = {}) {
+  return mitRessource('claude-abo', fn, { kapazitaet: 1, prio, abgebrochen, abbruchFehler });
 }
 
-let insideAgentSubprocess = false;
+const agentKontext = new AsyncLocalStorage();
 export function isInsideAgentSubprocess() {
-  return insideAgentSubprocess;
+  return agentKontext.getStore() === true;
+}
+
+/** Führt einen Werkzeug-Handler als Teil des laufenden Agent-Laufs aus. */
+export function imAgentKontext(fn) {
+  return agentKontext.run(true, fn);
 }
 
 // SHA-256 des gültigen dev-Keys. Nur der Hash liegt im Repo; der Klartext-Key
@@ -114,6 +124,8 @@ function sdkThinkingOptions(policy) {
  * @param {Buffer[]} [opts.pdfs] - Optionale mehrere PDFs (z. B. Kostenträger-Profilierung)
  * @param {string} [opts.system] - Optionaler System-Prompt (String = Vollersatz)
  * @param {number} [opts.maxTokens] - Output-Token-Limit (via CLAUDE_CODE_MAX_OUTPUT_TOKENS)
+ * @param {number} [opts.timeoutMs] - Zeitlimit des Subprozesses ab dessen Start (ohne Wartezeit)
+ * @param {object} [opts.warten]    - { prio, abgebrochen, abbruchFehler } für die Warteschlange (lib/ressourcen.js)
  * @param {object} [opts.jsonSchema] - Erzwungene Antwortstruktur (prompts/antwort-schemas.js)
  * @param {Buffer[]|null} [buildUserContent] - Reused Content-Builder aus llm.js
  * @param {string} oauthToken    - CLAUDE_CODE_OAUTH_TOKEN
@@ -146,7 +158,7 @@ export function istStrukturMeldung(text) {
   return /structured|output_?format|outputFormat|schema|strict mode|union type/i.test(String(text ?? ''));
 }
 
-async function aboAufruf(model, prompt, { pdf, pdfs, system, maxTokens, jsonSchema } = {}, buildUserContent, oauthToken) {
+async function aboAufruf(model, prompt, { pdf, pdfs, system, maxTokens, jsonSchema, timeoutMs = TIMEOUT_COMPLETION_MS, warten } = {}, buildUserContent, oauthToken) {
   if (!oauthToken) throw permanentError('Claude-Subscription-Token nicht konfiguriert (llm_claude_oauth_token)');
 
   // Lazy-Import: das SDK lädt einen plattformspezifischen Binary nach. Nur laden,
@@ -206,6 +218,12 @@ async function aboAufruf(model, prompt, { pdf, pdfs, system, maxTokens, jsonSche
   // Subprozess-Spawn + Konsum unter dem Cross-Session-Mutex (siehe Kommentar
   // oben): genau ein Claude-Code-Subprozess gleichzeitig auf dem Pi.
   let resultMsg = await withSubprocessSlot(async () => {
+    // Ohne Grenze hielte ein hängender Subprozess den Mutex und damit jeden
+    // weiteren Abo-Aufruf dauerhaft auf.
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeoutMs);
+    const zeitFehler = () => new Error(
+      withStderr(`Claude-Subscription: Zeitüberschreitung nach ${Math.round(timeoutMs / 1000)} s`));
     const q = query({
       prompt: singleMessage(),
       options: {
@@ -238,6 +256,7 @@ async function aboAufruf(model, prompt, { pdf, pdfs, system, maxTokens, jsonSche
         settingSources: [],
         cwd: os.tmpdir(),
         env: sanitizedEnv,
+        abortController,
         stderr: (data) => { if (stderrBuf.length < 4000) stderrBuf += data; },
       },
     });
@@ -248,12 +267,16 @@ async function aboAufruf(model, prompt, { pdf, pdfs, system, maxTokens, jsonSche
         if (msg.type === 'result') result = msg;
       }
     } catch (err) {
+      if (abortController.signal.aborted) throw zeitFehler();
       throw Object.assign(new Error(withStderr(err.message || 'Claude-Subscription: Subprozess-Fehler')), {
         strukturFehler: Boolean(jsonSchema) && istStrukturMeldung(withStderr(String(err?.message))),
       });
+    } finally {
+      clearTimeout(timer);
     }
+    if (!result && abortController.signal.aborted) throw zeitFehler();
     return result;
-  });
+  }, warten);
 
   if (!resultMsg) {
     throw new Error(withStderr('Claude-Subscription: kein result-Event erhalten'));
@@ -348,7 +371,9 @@ export async function streamClaudeSubscriptionAgent(
 
   const { query, tool, createSdkMcpServer } = await import('@anthropic-ai/claude-agent-sdk');
 
-  const sdkTools = tools.map((t) => tool(t.name, t.description, t.shape, t.handler));
+  const sdkTools = tools.map((t) => tool(
+    t.name, t.description, t.shape, (...args) => imAgentKontext(() => t.handler(...args)),
+  ));
   const mcpServer = createSdkMcpServer({ name: 'postbuch', tools: sdkTools });
   const allowedToolNames = tools.map((t) => `mcp__postbuch__${t.name}`);
 
@@ -365,7 +390,6 @@ export async function streamClaudeSubscriptionAgent(
   // Timeout vs. externer Abbruch unterscheiden — das SDK wirft in beiden Fällen
   // dieselbe generische Meldung („aborted by user"), die für den Nutzer irreführend ist.
   let timedOut = false;
-  const timeoutHandle = setTimeout(() => { timedOut = true; abortController.abort(); }, timeoutMs);
   // Externes Abbruch-Signal (Client-Disconnect/Stop-Button) auf den internen Controller
   // spiegeln, damit der SDK-Subprozess bei Reload/Verbindungsabbruch sofort endet.
   if (abortSignal) {
@@ -381,7 +405,8 @@ export async function streamClaudeSubscriptionAgent(
   // niedrigem effort, über MCP aus (bzw. minimal, wo das Modell kein Aus kennt).
   const thinkingOptions = sdkThinkingOptions(resolveThinkingPolicy({ model, viaMcp }));
 
-  const q = query({
+  // Erst im Slot aufrufen: query() startet den Subprozess sofort.
+  const starteQuery = () => query({
     prompt: singleMessage(),
     options: {
       model,
@@ -415,15 +440,14 @@ export async function streamClaudeSubscriptionAgent(
   let lastAssistantText = '';
   let answered = false;
 
-  // Subprozess-Konsum unter dem Cross-Session-Mutex + Reentrancy-Flag (siehe
-  // Kommentar am Dateianfang). Das Flag steht für die GESAMTE Laufzeit dieses
-  // Agent-Laufs, damit verschachtelte Vision-Tool-Aufrufe (get_document_pdf_vision
-  // → callClaudeSubscription) in lib/llm.js callModel() seitwärts auf die
-  // reguläre Anthropic-API ausweichen, statt auf den bereits von diesem Lauf
-  // gehaltenen Mutex zu warten (Deadlock).
+  // Start, Zeitlimit und Konsum des Subprozesses unter dem Cross-Session-Mutex
+  // (siehe Kommentar am Dateianfang): Wartezeit auf einen anderen Lauf zählt
+  // nicht gegen das Zeitlimit, und es läuft nie ein zweiter Subprozess daneben.
   try {
     await withSubprocessSlot(async () => {
-      insideAgentSubprocess = true;
+      if (abortController.signal.aborted) throw new Error('Anfrage abgebrochen');
+      const timeoutHandle = setTimeout(() => { timedOut = true; abortController.abort(); }, timeoutMs);
+      const q = starteQuery();
       try {
         for await (const msg of q) {
           if (msg.type === 'stream_event') {
@@ -456,15 +480,17 @@ export async function streamClaudeSubscriptionAgent(
           }
         }
       } finally {
-        insideAgentSubprocess = false;
+        clearTimeout(timeoutHandle);
       }
+    }, {
+      prio: PRIO.interaktiv,
+      abgebrochen: () => abortController.signal.aborted,
+      abbruchFehler: () => new Error('Anfrage abgebrochen'),
     });
   } catch (err) {
     if (timedOut) throw timeoutError();
     if (abortSignal?.aborted) throw err; // Client-Abbruch — Route behandelt das still
     throw new Error(withStderr(err.message || 'Claude-Subscription-Agent: Subprozess-Fehler'));
-  } finally {
-    clearTimeout(timeoutHandle);
   }
 
   if (!resultMsg) {

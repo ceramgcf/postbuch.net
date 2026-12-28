@@ -121,7 +121,7 @@ selbst in PDFs um. Ein Editor für Entwürfe ist es nicht.
 - **Nur für die eingebaute lokale KI (ganz ohne Cloud):** einen PC mit
   mindestens 16 GB Arbeitsspeicher, am besten mit einer NVIDIA-Grafikkarte ab
   12 GB. Unter 8 GB Grafikspeicher läuft
-  sie extrem langsam. Das Modell braucht rund 9 GB Platz, danach müssen noch
+  sie extrem langsam. Das Modell braucht 9 bis 12,4 GB Platz, danach müssen noch
   5 GB frei sein. Im Leerlauf entlädt sich das Modell nach 5 Minuten und gibt
   den Speicher wieder frei; postbuch.net belegt dann insgesamt knapp 2 GB.
   Einzelheiten unter [KI-Anbieter](docs/ki-provider.md#eingebaute-lokale-ki).

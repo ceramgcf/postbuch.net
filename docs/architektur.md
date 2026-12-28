@@ -53,9 +53,9 @@ Phase 1 sind beide Wege identisch.
 | 3 | Duplikatprüfung gegen den Bestand (berechnet dabei das Embedding) | – |
 | 4 | Duplikat-Entscheidung | Job wird ausgesetzt und wartet auf dich |
 | 5 | Einsortieren in den Zielordner der Dateiablage | – |
-| 6 | Push und experimentelle Discord-Benachrichtigung, falls eingerichtet | wird übersprungen |
-| 7 | PDF-Rotation (Seiten aufrichten) | – |
-| 8 | Anlegen des Datensatzes in der Datenbank, Embedding wird mit gespeichert | Schlug das Embedding in Phase 3 fehl, entsteht der Datensatz trotzdem – er ist dann vorerst nur über den Wortlaut suchbar |
+| 6 | PDF-Rotation (Seiten aufrichten) | – |
+| 7 | Anlegen des Datensatzes in der Datenbank, Embedding wird mit gespeichert | Schlug das Embedding in Phase 3 fehl, entsteht der Datensatz trotzdem – er ist dann vorerst nur über den Wortlaut suchbar |
+| 8 | Push und experimentelle Discord-Benachrichtigung, falls eingerichtet | wird übersprungen, das Dokument ist bereits gespeichert |
 | 9 | PDF im Cache ablegen | wird protokolliert, hält die Pipeline aber nicht auf |
 
 Der Fortschritt ist während des Laufs im Import-Bereich sichtbar; die
@@ -96,7 +96,9 @@ nicht gestartet, damit keine Datei noch schnell im alten Backend landet.
 zurückgestellt. Unter Logs → Jobs steht er dann als *wartet* mit „Wartet bis
 HH:MM – KI-Dienst nicht erreichbar“ und lässt sich dort abbrechen. Die nächsten
 Versuche folgen nach 1, 10 und 60 Minuten; scheitert auch der letzte, landet
-das Dokument wie jeder andere Fehlschlag in `_failed`. Meldet jedes Modell der
+das Dokument wie jeder andere Fehlschlag in `_failed`. Wird die lokale KI gerade
+geladen, gestartet oder gewechselt, zählen die Versuche nicht: Der Job sieht jede
+Minute nach und läuft, sobald das Modell bereit ist. Meldet jedes Modell der
 Kette einen dauerhaften Konfigurationsfehler, scheitert der Job sofort.
 
 **Angenommene Dokumente überstehen einen Neustart.** Ein Upload, eine
@@ -125,7 +127,7 @@ Log-Zeilen, die ohne dein Zutun erscheinen:
 | Backup | Cron, Standard 04:00 | Datenbank-Dump in die Dateiablage |
 | DR-Fingerprints | sonntags 03:00 | Prüfsummen für die Notfallwiederherstellung |
 | Duplikat-Sweeper | laufend | löst abgelaufene Duplikat-Entscheidungen auf |
-| Erinnerungen | stündlich, liefert aber je Person nur zur eingestellten Uhrzeit | Wiedervorlagen und fällige Zahlungen als Push |
+| Erinnerungen | stündlich, liefert aber je Person nur zur eingestellten Uhrzeit | Wiedervorlagen, fällige und überfällige Zahlungen als Push |
 | Scan-Retry | alle 5 Min | wiederholt fehlgeschlagene Scanner-Uploads |
 | Pipeline-Abgleich | alle 5 Min | nimmt hängengebliebene Jobs wieder auf |
 | Update-Prüfung | täglich | holt das Release-Manifest der Bezugsquelle |

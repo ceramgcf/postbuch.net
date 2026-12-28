@@ -9,7 +9,8 @@
  * Zurückstellen: Meldet ein Auftrag tracker.ZurueckgestelltError (KI-Dienst
  * nicht erreichbar), gibt er seinen Platz frei und kommt nach WARTEZEITEN_MS
  * wieder dran. Nach dem letzten Wartefenster läuft er ohne diese Möglichkeit
- * und scheitert dann regulär (→ _failed).
+ * und scheitert dann regulär (→ _failed). Solange der Host-Agent die lokale KI
+ * einrichtet, zählen die Versuche nicht (jobs/pipeline-wartezeit.js).
  *
  * Dauerhaftigkeit: reiheDauerhaftEin() sichert PDF-Buffer und Auftrag vor der
  * Zusage an den Aufrufer (jobs/pipeline-auftrag.js); stelleAuftraegeWiederHer()
@@ -23,6 +24,8 @@ import * as auftraege from './pipeline-auftrag.js';
 import { noteDocumentArrival } from '../lib/cache-mode.js';
 import { saveScanBuffer, readScanBuffer, scanBufferVorhanden, deleteScanBuffer } from '../lib/scan-buffer.js';
 import { appLog } from '../app-log.js';
+import { leseLaufStatus } from '../lib/update-agent-datei.js';
+import { WARTEZEITEN_MS, naechsteZurueckstellung, richtetModulEin } from './pipeline-wartezeit.js';
 
 const _queue = [];           // Array<QueuedItem> — FIFO
 const _running = new Set();  // Set<jobId>
@@ -30,7 +33,7 @@ const _laufend = new Map();  // jobId → QueuedItem der laufenden Pipelines (nu
 const _wartend = new Map();  // jobId → QueuedItem (zurückgestellt, siehe wecke())
 let _maxParallel = 3;
 
-export const WARTEZEITEN_MS = [60 * 1000, 10 * 60 * 1000, 60 * 60 * 1000];
+export { WARTEZEITEN_MS };
 
 // Pause-Gate für die Storage-Migration. Während ein Migrationslauf arbeitet,
 // darf keine Pipeline starten: sie würde ihre Datei ins Quell-Backend
@@ -259,17 +262,21 @@ export async function reiheDauerhaftEin(input, jobId, stepOffset = 0, options = 
     await auftraege.sichere({ jobId, label, stepOffset, input, pufferJobId });
     dauerhaft = true;
   } catch (err) {
-    if (options.streng) throw err;
+    if (options.streng) {
+      // Der Aufrufer übergibt später neu; ohne Auftrag gehört der Puffer niemandem.
+      if (!input._retrySourceJobId) await deleteScanBuffer(pufferJobId);
+      throw err;
+    }
     console.error(`[pipeline-queue] Auftrag ${jobId} nicht dauerhaft gesichert: ${err.message}`);
     appLog('WARN', 'pipeline-queue', `Auftrag ${label} nicht dauerhaft gesichert: ${err.message}`);
   }
   enqueueDocument(input, jobId, stepOffset, { ...options, label, pufferJobId, dauerhaft });
 }
 
-function stelleZurueck(item, err) {
-  const versuch = (item.versuch || 0) + 1;
-  const wartezeit = WARTEZEITEN_MS[Math.min(versuch, WARTEZEITEN_MS.length) - 1];
-  const faelligAb = new Date(Date.now() + wartezeit);
+function stelleZurueck(item, err, kiLaedt) {
+  const { versuch, wartezeitMs, grund: ladeGrund } = naechsteZurueckstellung(item.versuch, kiLaedt);
+  const grund = ladeGrund || err.grund;
+  const faelligAb = new Date(Date.now() + wartezeitMs);
   if (err.storageId) {
     // Phase 0 hat schon hochgeladen: der nächste Versuch startet von der
     // Datei in der Ablage. Die In-Flight-Sperre hält der Auftrag weiter.
@@ -278,15 +285,15 @@ function stelleZurueck(item, err) {
     item.pufferJobId = null;
   }
   item.versuch = versuch;
-  parkiere(item, faelligAb, err.grund);
+  parkiere(item, faelligAb, grund);
   auftraege.parke({
     jobId: item.jobId, label: item.label, stepOffset: item.stepOffset, input: item.input,
-    pufferJobId: item.pufferJobId, versuch, faelligAb, grund: err.grund,
+    pufferJobId: item.pufferJobId, versuch, faelligAb, grund,
   }).then(() => { item.dauerhaft = true; })
     .catch(e => console.error(`[pipeline-queue] Zurückstellung von ${item.jobId} nicht gesichert: ${e.message}`));
   console.log(`[pipeline-queue] Job ${item.jobId} zurückgestellt (Versuch ${versuch}/${WARTEZEITEN_MS.length}) bis ${faelligAb.toISOString()}`);
   appLog('WARN', 'pipeline-queue',
-    `${item.label || 'Dokument'} zurückgestellt bis ${faelligAb.toLocaleTimeString('de-DE')}: ${err.grund}`);
+    `${item.label || 'Dokument'} zurückgestellt bis ${faelligAb.toLocaleTimeString('de-DE')}: ${grund}`);
 }
 
 function parkiere(item, faelligAb, grund) {
@@ -426,6 +433,7 @@ export function removeFromQueue(jobId) {
     // Retry-Eintrag sichtbar (siehe verwirfZurueckgestellt).
     verwirfZurueckgestellt({
       jobId, storageId, storageBackend: item.input?.storageBackend, pufferJobId: item.pufferJobId, label: item.label,
+      eingang: item.input,
     }).then((ergebnis) => {
       if (!ergebnis.ok) {
         appLog('WARN', 'pipeline-queue',
@@ -457,17 +465,19 @@ function _drain() {
     const zurueckstellbar = (item.versuch || 0) < WARTEZEITEN_MS.length;
     const input = { ...item.input, _zurueckstellbar: zurueckstellbar, _letzterVersuch: !zurueckstellbar };
     processDocument(input, item.jobId, item.stepOffset)
-      .catch(err => {
+      .catch(async err => {
         if (err instanceof tracker.ZurueckgestelltError) {
+          const kiLaedt = richtetModulEin(await leseLaufStatus().catch(() => null));
           if (!tracker.isCancelled(item.jobId)) {
             zurueckgestellt = true;
-            stelleZurueck(item, err);
+            stelleZurueck(item, err, kiLaedt);
             return;
           }
           // Abbruch während des letzten KI-Versuchs: wie ein normaler Abbruch.
           verwirfZurueckgestellt({
             jobId: item.jobId, storageId: err.storageId, storageBackend: err.storageBackend,
             pufferJobId: err.storageId ? null : item.pufferJobId, label: item.label,
+            eingang: item.input,
           }).catch(() => {});
           tracker.complete(item.jobId);
           return;

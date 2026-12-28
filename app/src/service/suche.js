@@ -154,6 +154,7 @@ const dfCache = new Map();
 
 async function wortGewichte(tokens) {
   const jetzt = Date.now();
+  if (dfCache.size > 2000) dfCache.clear();
   const fehlend = tokens.filter((t) => !(dfCache.get(t)?.bis > jetzt));
   if (fehlend.length) {
     const params = [];
@@ -171,7 +172,6 @@ async function wortGewichte(tokens) {
     });
     const r = (await pool.query(`SELECT ((SELECT count(*) FROM postbuch.postbuch)
       + (SELECT count(*) FROM postbuch.akte))::int AS n, ${spalten.join(', ')}`, params)).rows[0];
-    if (dfCache.size > 2000) dfCache.clear();
     fehlend.forEach((t, i) => dfCache.set(t, {
       wert: { zaehlbar: r[`z${i}`], df: r[`df${i}`], n: r.n }, bis: jetzt + ZWISCHENSPEICHER_MS,
     }));

@@ -34,7 +34,7 @@ COPY app/src/ ./src/
 COPY docs/ ./docs/
 # Vorberechnete Hilfevektoren des eingebauten Embedding-Dienstes
 # (src/lib/hilfe-vektoren.js, erzeugt mit src/cli/hilfe-vektoren-erzeugen.js).
-COPY app/hilfe-vektoren.json ./hilfe-vektoren.json
+COPY app/hilfe-vektoren.json app/hilfe-vektoren-voyage.json ./
 # Die Laufzeitversion wird ins Image gebacken. Ein Host-Bind-Mount konnte nach
 # einem gestagten Fremdinstanz-Update fehlen oder unlesbar sein.
 COPY VERSION ./VERSION

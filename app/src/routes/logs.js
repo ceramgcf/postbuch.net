@@ -94,16 +94,27 @@ router.get('/system', async (req, res) => {
   }
 });
 
-// GET /api/logs/llm?limit=100&before=<iso>  — Token-/Cost-Log (jüngste zuerst)
+// GET /api/logs/llm?limit=100&before=<iso>&beforeId=<id>  – Token-/Cost-Log (jüngste zuerst)
+// Zum Blättern Zeitpunkt und id der letzten Zeile übergeben: Mehrere Aufrufe
+// können denselben Zeitpunkt tragen, und ts ist in der Antwort gekürzt.
 router.get('/llm', async (req, res) => {
   const limitNum = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
-  const before = req.query.before ? new Date(req.query.before) : null;
+  const before = req.query.before ? new Date(String(req.query.before)) : null;
+  if (before && isNaN(before.getTime())) return res.status(400).json({ error: 'before ist kein gültiger Zeitpunkt' });
+  const beforeId = req.query.beforeId === undefined ? null : String(req.query.beforeId);
+  if (beforeId !== null && (!before || !/^\d{1,18}$/.test(beforeId))) {
+    return res.status(400).json({ error: 'beforeId muss eine Zahl sein und braucht before' });
+  }
   try {
     const params = [];
     let where = '';
-    if (before && !isNaN(before.getTime())) {
+    if (before) {
       params.push(before.toISOString());
-      where = `WHERE ts < $${params.length}`;
+      where = 'WHERE ts < $1';
+      if (beforeId !== null) {
+        params.push(beforeId);
+        where = `WHERE (ts, id) < (COALESCE((SELECT l.ts FROM llm_call_log l WHERE l.id = $2::bigint), $1::timestamptz), $2::bigint)`;
+      }
     }
     params.push(limitNum);
     const r = await query(

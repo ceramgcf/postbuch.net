@@ -9,15 +9,39 @@ hostconfig_compose() {
     if [[ "${DOCKER_ART:-direkt}" == "sudo" ]]; then sudo -n docker compose "$@"; else docker compose "$@"; fi
 }
 
-# Wie hostconfig_compose, aber mit Zeitlimit: Ein hängender Download beim
-# Build darf den Agenten nicht dauerhaft blockieren.
-hostconfig_compose_befristet() { # $1 Sekunden, Rest wie hostconfig_compose
-    local sekunden="$1"; shift
-    if [[ "${DOCKER_ART:-direkt}" == "sudo" ]]; then
-        timeout "$sekunden" sudo -n docker compose "$@"
-    else
-        timeout "$sekunden" docker compose "$@"
-    fi
+# Empfangene Bytes aller echten Netzkarten (ohne Loopback und Docker-Brücken).
+hostconfig_netz_bytes() {
+    awk 'NR > 2 { i = index($0, ":"); n = substr($0, 1, i - 1); gsub(/ /, "", n)
+        if (n ~ /^(lo|docker|br-|veth)/) next
+        split(substr($0, i + 1), w, " "); s += w[1] } END { printf "%.0f", s }' /proc/net/dev 2>/dev/null || printf 0
+}
+
+# Wie hostconfig_compose für Downloads und Builds: Abgebrochen wird nur bei
+# Stillstand, nie nach Gesamtdauer – über eine langsame Leitung laden mehrere
+# Gigabyte stundenlang. Als Lebenszeichen zählen mindestens 600 kB je Minute
+# (10 kB/s, wie bei hostconfig_lokalki_laden). Rückgabe 3 = Stillstand.
+hostconfig_compose_bis_stillstand() { # $1 Sekunden ohne Datenverkehr, Rest wie hostconfig_compose
+    local grenze="$1" pid rc=0 netz neu jetzt marke lebt; shift
+    if [[ "${DOCKER_ART:-direkt}" == "sudo" ]]; then sudo -n docker compose "$@" & else docker compose "$@" & fi
+    pid=$!; netz=$(hostconfig_netz_bytes); marke=$(date +%s); lebt=$marke
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 2
+        jetzt=$(date +%s)
+        (( jetzt - marke >= 60 )) || continue
+        neu=$(hostconfig_netz_bytes)
+        (( neu < netz || neu - netz >= 600000 )) && lebt=$jetzt
+        netz=$neu; marke=$jetzt
+        # Die App hält den Agenten sonst nach zehn Minuten für ausgefallen.
+        if declare -F heartbeat >/dev/null; then heartbeat || true; fi
+        if (( jetzt - lebt >= grenze )); then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 3
+        fi
+    done
+    wait "$pid" || rc=$?
+    (( rc == 3 )) && rc=1
+    return "$rc"
 }
 
 hostconfig_env_setzen() { # $1 Datei, $2 Key, $3 Wert
@@ -26,6 +50,7 @@ hostconfig_env_setzen() { # $1 Datei, $2 Key, $3 Wert
         COMPOSE_PROFILES|COMPOSE_FILE|WEB_PORT|APP_BASE_URL|DUCKDNS_DOMAIN|DUCKDNS_API_TOKEN|SCANNER_BIND|WEB_BIND) ;;
         CF_TUNNEL_TOKEN) ;;
         POSTBUCH_ABLAGE_DIR|POSTBUCH_ABLAGE_ANZEIGE) ;;
+        POSTBUCH_LOKALKI_WAHL) ;;
         *) return 2 ;;
     esac
     [[ -f "$datei" && ! -L "$datei" ]] || return 2
@@ -181,10 +206,15 @@ hostconfig_embedding_aktiv() { # $1 env
 
 # Der Embedding-Dienst meldet sich erst nach dem Healthcheck-Startfenster
 # gesund. Ein einmaliger Blick direkt nach `up` wäre ein falscher Fehlschlag.
-hostconfig_service_bereit_warten() { # $1 service $2 Sekunden
-    local ende=$(( $(date +%s) + $2 ))
+hostconfig_service_bereit_warten() { # $1 service $2 Sekunden $3 Abbruch nach so vielen Neustarts (optional)
+    local ende=$(( $(date +%s) + $2 )) id neustarts
     until hostconfig_service_bereit "$1"; do
         (( $(date +%s) < ende )) || return 1
+        if [[ -n "${3:-}" ]]; then
+            id=$(hostconfig_compose ps -aq "$1" 2>/dev/null) || id=''
+            neustarts=$(hostconfig_docker inspect --format '{{.RestartCount}}' "${id:-fehlt}" 2>/dev/null) || neustarts=0
+            [[ "$neustarts" =~ ^[0-9]+$ ]] && (( neustarts >= $3 )) && return 1
+        fi
         sleep 3
     done
 }
@@ -281,7 +311,7 @@ hostconfig_tunnel_anwenden() { # $1 env $2 an|aus|entfernen $3 secret $4 war-akt
             hostconfig_env_setzen "$env" CF_TUNNEL_TOKEN "$secret" || return 1
             hostconfig_profil_setzen "$env" tunnel an \
                 || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
-            hostconfig_compose_befristet 900 --profile tunnel pull tunnel \
+            hostconfig_compose_bis_stillstand 900 --profile tunnel pull tunnel \
                 || { hostconfig_tunnel_ruecktausch "$env" "$war"; return 1; }
             # web braucht das Netz `tunnel`; ohne Änderung ist das ein No-op.
             hostconfig_compose up -d --no-deps web \
@@ -311,8 +341,9 @@ hostconfig_tunnel_anwenden() { # $1 env $2 an|aus|entfernen $3 secret $4 war-akt
 }
 
 # ── Lokale KI (Compose-Profil lokalki, Dienst llm) ───────────────────────────
-# Das Modell ist kuratiert: genau ein Manifest im Release
-# (app/src/lib/llm/lokal-modelle.kv). Gelesen wird nur aus dem Installations-
+# Die Modelle sind kuratiert, je Modell ein Manifest im Release
+# (app/src/lib/llm/lokal-modelle*.kv). Gewählt wird mit POSTBUCH_LOKALKI_WAHL in
+# der .env; ohne Eintrag gilt gemma, das auf jeder Ausstattung läuft. Gelesen wird nur aus dem Installations-
 # verzeichnis, jede Zeile wird hier noch einmal gegen feste Muster geprüft –
 # dieselben Regeln wie parseManifest() in der App. Alle Löschpfade sind mit
 # ${var:?} gesichert: ein leerer Wert bricht ab, statt am Wurzelverzeichnis
@@ -322,10 +353,28 @@ hostconfig_env_lesen() { # $1 env $2 key; gibt den Rohwert aus (leer, wenn nicht
     grep "^$2=" "$1" 2>/dev/null | tail -n1 | cut -d= -f2- || true
 }
 
-hostconfig_lokalki_manifest() { # $1 install; füllt LK_MODELL, LK_DATEIEN, LK_STUFEN
-    local datei="$1/app/src/lib/llm/lokal-modelle.kv" zeile cpu=false
+HOSTCONFIG_LOKALKI_MODELLE='glimmer gemma'   # bestes zuerst, wie LOKAL_MODELLE in der App
+
+hostconfig_lokalki_wahl() { # $1 install; gibt die gewählte Kennung aus
+    local w
+    w=$(hostconfig_env_lesen "$1/.env" POSTBUCH_LOKALKI_WAHL)
+    [[ "$w" =~ ^(gemma|glimmer)$ ]] || w=gemma
+    printf '%s' "$w"
+}
+
+# $1 install $2 Modell (optional, sonst die Wahl aus der .env); füllt LK_WAHL,
+# LK_MODELL, LK_ANZEIGE, LK_DATEIEN, LK_STUFEN und LK_START
+hostconfig_lokalki_manifest() {
+    local wahl="${2:-}" datei zeile cpu=false
     local -a f
-    LK_MODELL=''; LK_DATEIEN=(); LK_STUFEN=()
+    LK_MODELL=''; LK_ANZEIGE=''; LK_DATEIEN=(); LK_STUFEN=(); LK_START=()
+    [[ -n "$wahl" ]] || wahl=$(hostconfig_lokalki_wahl "$1")
+    LK_WAHL="$wahl"
+    case "$wahl" in
+        gemma)   datei="$1/app/src/lib/llm/lokal-modelle.kv" ;;
+        glimmer) datei="$1/app/src/lib/llm/lokal-modelle-glimmer.kv"; cpu=true ;;  # braucht keine CPU-Stufe
+        *) return 1 ;;
+    esac
     [[ -f "$datei" && ! -L "$datei" ]] || return 1
     while IFS= read -r zeile || [[ -n "$zeile" ]]; do
         [[ -z "$zeile" || "$zeile" == '#'* ]] && continue
@@ -333,7 +382,8 @@ hostconfig_lokalki_manifest() { # $1 install; füllt LK_MODELL, LK_DATEIEN, LK_S
         case "${f[0]}" in
             modell)
                 (( ${#f[@]} == 4 )) && [[ -z "$LK_MODELL" && "${f[1]}" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || return 1
-                LK_MODELL="${f[1]}"
+                [[ "${f[2]}" =~ ^[A-Za-z0-9][A-Za-z0-9\ .-]{0,63}$ ]] || return 1
+                LK_MODELL="${f[1]}"; LK_ANZEIGE="${f[2]}"
                 ;;
             datei)
                 (( ${#f[@]} == 6 )) || return 1
@@ -355,10 +405,20 @@ hostconfig_lokalki_manifest() { # $1 install; füllt LK_MODELL, LK_DATEIEN, LK_S
                 [[ "${f[3]}" == nein && "${f[2]}" == 0 ]] && cpu=true
                 LK_STUFEN+=("${f[1]}|${f[2]}|${f[3]}|${f[4]}|${f[5]}|${f[6]}|${f[8]}")
                 ;;
+            start)
+                (( ${#f[@]} == 3 )) || return 1
+                case "${f[1]}" in
+                    bild_token)  [[ "${f[2]}" =~ ^[1-9][0-9]{1,4}$ ]] || return 1 ;;
+                    entwurf_typ) [[ "${f[2]}" =~ ^draft-(mtp|dflash2)$ ]] || return 1 ;;
+                    entwurf_max) [[ "${f[2]}" =~ ^[1-9][0-9]?$ ]] || return 1 ;;
+                    *) return 1 ;;
+                esac
+                LK_START+=("${f[1]}|${f[2]}")
+                ;;
             *) return 1 ;;
         esac
     done < "$datei"
-    [[ -n "$LK_MODELL" ]] && $cpu || return 1
+    [[ -n "$LK_MODELL" ]] && $cpu && (( ${#LK_STUFEN[@]} > 0 )) || return 1
     hostconfig_lokalki_datei modell >/dev/null && hostconfig_lokalki_datei mmproj >/dev/null
 }
 
@@ -366,6 +426,12 @@ hostconfig_lokalki_datei() { # $1 rolle; gibt "rolle|datei|sha|bytes|url" aus
     local d
     for d in "${LK_DATEIEN[@]}"; do [[ "$d" == "$1|"* ]] && { printf '%s' "$d"; return 0; }; done
     return 1
+}
+
+hostconfig_lokalki_start() { # $1 Schlüssel; gibt den Startwert aus (leer ohne Eintrag)
+    local s
+    for s in "${LK_START[@]}"; do [[ "$s" == "$1|"* ]] && { printf '%s' "${s#*|}"; return 0; }; done
+    return 0
 }
 
 # NVIDIA-Karte erkennen. Ausgabe "vramMiB|name|dockerBereit" oder Rückgabe 1.
@@ -440,6 +506,18 @@ hostconfig_lokalki_stufe() {
     return 1
 }
 
+# Stufe nach Namen – für die Anzeige, wenn die Karte gerade nicht erkannt wird.
+hostconfig_lokalki_stufe_name() { # $1 name
+    local s name
+    for s in "${LK_STUFEN[@]}"; do
+        [[ "$s" == "$1|"* ]] || continue
+        IFS='|' read -r name _ LK_GPU LK_KONTEXT LK_SCHICHTEN LK_MTP LK_RAM <<< "$s"
+        LK_STUFE="$name"
+        return 0
+    done
+    return 1
+}
+
 hostconfig_lokalki_stufe_dateien() { # gibt die Dateizeilen der gewählten Stufe aus
     local d
     for d in "${LK_DATEIEN[@]}"; do
@@ -480,10 +558,13 @@ hostconfig_datei_fertig() { # $1 dir $2 datei $3 sha $4 bytes
 }
 
 # Lädt alle Dateien der gewählten Stufe nach $1. Teilstände bleiben als .part
-# liegen und werden beim nächsten Einschalten fortgesetzt. Rückgabe 3 = Frist
-# (HOSTCONFIG_FRIST, Epoch-Sekunden) abgelaufen, 4 = zu wenig Platz.
+# liegen und werden fortgesetzt. Ein Zeitlimit für den ganzen Download gibt es
+# nicht. Reißt die Verbindung ab, wird es so lange erneut versucht, bis eine
+# halbe Stunde lang nichts mehr ankam: Rückgabe 3. 4 = zu wenig Platz.
+HOSTCONFIG_LADEN_STILLSTAND=1800
+
 hostconfig_lokalki_laden() { # $1 dir
-    local dir="${1:?}" zeile rolle datei sha bytes url part groesse gesamt=0 fertig=0 bedarf=0 frei pid
+    local dir="${1:?}" zeile rolle datei sha bytes url part groesse gesamt=0 fertig=0 bedarf=0 frei pid rc stand zuletzt ablehnungen
     local -a liste
     mapfile -t liste < <(hostconfig_lokalki_stufe_dateien)
     for zeile in "${liste[@]}"; do
@@ -494,7 +575,7 @@ hostconfig_lokalki_laden() { # $1 dir
         bedarf=$(( bedarf + bytes - groesse ))
     done
     # Platz: Nach dem Download müssen noch 5 GiB frei bleiben.
-    frei=$(df -B1 --output=avail -- "$dir" 2>/dev/null | tail -n1 | tr -d ' ')
+    frei=$(hostconfig_frei_bytes "$dir")
     [[ "$frei" =~ ^[0-9]+$ ]] && (( frei >= bedarf + HOSTCONFIG_LOKALKI_RESERVE_BYTES )) || return 4
     for zeile in "${liste[@]}"; do
         IFS='|' read -r rolle datei sha bytes url <<< "$zeile"
@@ -516,22 +597,33 @@ hostconfig_lokalki_laden() { # $1 dir
         [[ ! -L "$part" ]] || return 1
         groesse=$(stat -c %s -- "$part" 2>/dev/null || echo 0)
         (( groesse > bytes )) && { rm -f -- "${part:?}"; groesse=0; }
-        if (( groesse < bytes )); then
-            curl -fsL --proto '=https' --proto-redir '=https' -C - --retry 5 --retry-delay 10 \
+        # Kein `--retry`: Ältere curl-Versionen verwerfen dabei alles, was seit
+        # dem Start geladen wurde. Jeder Anlauf hier setzt am Teilstand an.
+        stand=$groesse; zuletzt=$(date +%s); ablehnungen=0
+        while (( groesse < bytes )); do
+            curl -fsL --proto '=https' --proto-redir '=https' -C - \
                 --connect-timeout 30 --speed-limit 10240 --speed-time 120 \
                 -o "$part" -- "$url" &
-            pid=$!
+            pid=$!; rc=0
             while kill -0 "$pid" 2>/dev/null; do
                 sleep 5
                 groesse=$(stat -c %s -- "$part" 2>/dev/null || echo 0)
                 hostconfig_fortschritt "$(( fertig + groesse ))" "$gesamt" download
-                if (( $(date +%s) >= ${HOSTCONFIG_FRIST:-0} )); then
-                    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-                    return 3
-                fi
             done
-            wait "$pid" || return 1
-        fi
+            wait "$pid" || rc=$?
+            groesse=$(stat -c %s -- "$part" 2>/dev/null || echo 0)
+            (( rc == 0 )) && break
+            if (( groesse > stand )); then stand=$groesse; zuletzt=$(date +%s); ablehnungen=0; fi
+            case "$rc" in
+                5|6|7|16|18|28|35|52|55|56|92) ;;                   # Netz oder Verbindung
+                22) ablehnungen=$(( ablehnungen + 1 ))              # Antwort des Servers
+                    (( ablehnungen < 5 )) || return 1 ;;
+                *) return 1 ;;
+            esac
+            (( $(date +%s) - zuletzt < HOSTCONFIG_LADEN_STILLSTAND )) || return 3
+            hostconfig_fortschritt "$(( fertig + groesse ))" "$gesamt" download
+            sleep 20
+        done
         [[ "$(stat -c %s -- "$part" 2>/dev/null)" == "$bytes" ]] || { rm -f -- "${part:?}"; return 1; }
         hostconfig_fortschritt "$(( fertig + bytes ))" "$gesamt" pruefung
         if [[ "$(sha256sum -- "$part" | cut -c1-64)" != "$sha" ]]; then
@@ -542,7 +634,6 @@ hostconfig_lokalki_laden() { # $1 dir
         printf '%s' "$sha" > "$dir/.$datei.geprueft" || return 1
         fertig=$(( fertig + bytes ))
     done
-    hostconfig_fortschritt "$gesamt" "$gesamt" start
 }
 
 # Beiseitegelegte Dateien (.vorher, siehe hostconfig_lokalki_laden) zurück an
@@ -567,7 +658,7 @@ hostconfig_lokalki_vorher_loeschen() { # $1 dir
 # data/lokalki.env – Startparameter des Dienstes (env_file im Compose). Nur
 # feste Schlüssel aus geprüften Manifestwerten.
 hostconfig_lokalki_env_schreiben() { # $1 install
-    local ziel="$1/data/lokalki.env" tmp modell mmproj mtp dateien
+    local ziel="$1/data/lokalki.env" tmp modell mmproj mtp dateien wert
     modell=$(hostconfig_lokalki_datei modell | cut -d'|' -f2)
     mmproj=$(hostconfig_lokalki_datei mmproj | cut -d'|' -f2)
     dateien="$modell:$mmproj"
@@ -582,10 +673,15 @@ hostconfig_lokalki_env_schreiben() { # $1 install
         if [[ "$LK_MTP" == ja ]]; then
             mtp=$(hostconfig_lokalki_datei mtp | cut -d'|' -f2)
             dateien="$dateien:$mtp"
-            printf 'LLAMA_ARG_SPEC_TYPE=draft-mtp\n'
+            wert=$(hostconfig_lokalki_start entwurf_typ)
+            printf 'LLAMA_ARG_SPEC_TYPE=%s\n' "${wert:-draft-mtp}"
             printf 'LLAMA_ARG_SPEC_DRAFT_MODEL=/m/%s\n' "$mtp"
             printf 'LLAMA_ARG_N_GPU_LAYERS_DRAFT=all\n'
+            wert=$(hostconfig_lokalki_start entwurf_max)
+            [[ -n "$wert" ]] && printf 'LLAMA_ARG_SPEC_DRAFT_N_MAX=%s\n' "$wert"
         fi
+        wert=$(hostconfig_lokalki_start bild_token)
+        [[ -n "$wert" ]] && printf 'LLAMA_ARG_IMAGE_MAX_TOKENS=%s\n' "$wert"
         printf 'POSTBUCH_LOKALKI_DATEIEN=%s\n' "$dateien"
     } > "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
     chmod 644 "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
@@ -683,14 +779,17 @@ hostconfig_lokalki_ruecktausch() { # $1 install $2 war-aktiv $3 env|leer
     return 1
 }
 
-hostconfig_lokalki_an() { # $1 install $2 war-aktiv
-    local install="$1" war="$2" gpu vram='' dir rc rest
-    HOSTCONFIG_FRIST=$(( $(date +%s) + 6300 ))
-    hostconfig_lokalki_manifest "$install" || return 1
+hostconfig_lokalki_an() { # $1 install $2 war-aktiv $3 Modell (optional, sonst die bisherige Wahl)
+    local install="$1" war="$2" gpu vram='' dir rc id image_vorher=''
+    HOSTCONFIG_GRUND=''
+    hostconfig_lokalki_manifest "$install" "${3:-}" || return 1
     if hostconfig_cuda_akzeptiert "$install" && gpu=$(hostconfig_gpu_erkennen) && [[ "${gpu##*|}" == true ]]; then
         vram="${gpu%%|*}"
     fi
-    hostconfig_lokalki_stufe "$vram" || return 1
+    if ! hostconfig_lokalki_stufe "$vram"; then
+        HOSTCONFIG_GRUND="$LK_ANZEIGE braucht eine NVIDIA-Grafikkarte mit mindestens 12 GB Grafikspeicher. Es wurde nichts geändert."
+        return 6
+    fi
     # Zu wenig Speicher: Das Modell lädt nicht oder legt den Rechner lahm.
     # Auch der Agent prüft hier, nicht nur App und Installer.
     # Nicht ermittelbarer Speicher sperrt nicht – wie in App und Installer.
@@ -701,40 +800,105 @@ hostconfig_lokalki_an() { # $1 install $2 war-aktiv
     # Rücktausch, der Teilstand wird beim nächsten Versuch fortgesetzt.
     hostconfig_lokalki_laden "$dir"; rc=$?
     (( rc == 0 )) || { hostconfig_lokalki_vorher_zurueck "$dir"; return "$rc"; }
-    [[ -f "$install/data/lokalki.env" ]] && cp -p -- "$install/data/lokalki.env" "$install/data/lokalki.env.hostconfig.bak"
+    # Eine vorhandene Sicherung stammt aus einem unterbrochenen Wechsel und kennt
+    # noch das Modell davor.
+    [[ -f "$install/data/lokalki.env" && ! -f "$install/data/lokalki.env.hostconfig.bak" ]] && cp -p -- "$install/data/lokalki.env" "$install/data/lokalki.env.hostconfig.bak"
     hostconfig_lokalki_env_schreiben "$install" || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
     hostconfig_compose_file_setzen "$install" "$LK_GPU" || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
     hostconfig_profil_setzen "$install/.env" lokalki an || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
-    rest=$(( HOSTCONFIG_FRIST - $(date +%s) ))
-    (( rest > 60 )) || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 3; }
+    # Ohne ausdrückliche Wahl bleibt die .env, wie sie ist.
+    if [[ -n "${3:-}" ]]; then
+        hostconfig_env_setzen "$install/.env" POSTBUCH_LOKALKI_WAHL "$LK_WAHL" || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
+    fi
+    id=$(hostconfig_compose --profile lokalki ps -aq llm 2>/dev/null) || id=''
+    [[ -n "$id" ]] && image_vorher=$(hostconfig_docker inspect --format '{{.Image}}' "$id" 2>/dev/null)
     hostconfig_fortschritt 0 0 image
-    hostconfig_compose_befristet "$rest" --profile lokalki pull llm >/dev/null 2>&1 \
-        || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
+    hostconfig_compose_bis_stillstand 1800 --profile lokalki pull llm >/dev/null 2>&1 \
+        || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 3; }
     hostconfig_fortschritt 0 0 start
     hostconfig_compose --profile lokalki up -d --force-recreate --no-deps llm >/dev/null 2>&1 \
         || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
     # Das Laden in den Grafikspeicher bzw. RAM dauert auf CPU-Systemen Minuten.
-    hostconfig_service_bereit_warten llm 900 \
-        || { hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1; }
-    hostconfig_lokalki_alte_dateien_loeschen "$install" "$dir"
+    # Bricht es immer wieder ab, geht es nach fünf Neustarts zum alten Stand zurück.
+    if ! hostconfig_service_bereit_warten llm 900 5; then
+        [[ -n "${3:-}" && "$war" == true ]] && HOSTCONFIG_GRUND="$LK_ANZEIGE ließ sich nicht starten. Das bisherige Modell ist wieder aktiv."
+        hostconfig_lokalki_ruecktausch "$install" "$war" env; return 1
+    fi
+    hostconfig_lokalki_alte_dateien_vormerken "$install"
     hostconfig_lokalki_vorher_loeschen "$dir"
     rm -f -- "${install:?}/data/lokalki.env.hostconfig.bak"
+    # Programm-Image eines früheren Release: Docker behält es, solange es noch
+    # ein Container benutzt, also auch das eben gestartete.
+    [[ "$image_vorher" =~ ^sha256:[0-9a-f]{64}$ ]] && hostconfig_docker image rm "$image_vorher" >/dev/null 2>&1
+    return 0
 }
 
-# Nach einem Modellwechsel (neues Manifest im Release) die Dateien des
-# Vorgängers löschen – erst wenn der Dienst mit dem neuen Modell gesund ist.
-hostconfig_lokalki_alte_dateien_loeschen() { # $1 install $2 dir
-    local alt neu datei
-    local -a teile=()
+# Nach einem Modellwechsel bleiben die Dateien des Vorgängers einen Tag liegen
+# (Zurückwechseln ohne erneuten Download) und werden dann gelöscht. Vermerkt
+# wird je Datei die Fälligkeit, nicht die Restzeit: War der Rechner zu dem
+# Zeitpunkt aus, löscht der erste Takt danach.
+#   data/lokalki-alt.kv: <faellig-epoch>|<datei>
+HOSTCONFIG_LOKALKI_ALT_FRIST=86400
+
+hostconfig_lokalki_alt_schreiben() { # $1 install, Zeilen über stdin
+    local ziel="${1:?}/data/lokalki-alt.kv" tmp
+    tmp=$(mktemp "$1/data/lokalki-alt.kv.tmp.XXXXXX") || return 1
+    cat > "$tmp" || { rm -f -- "${tmp:?}"; return 1; }
+    if [[ ! -s "$tmp" ]]; then rm -f -- "${tmp:?}" "${ziel:?}"; return 0; fi
+    chmod 644 "$tmp"
+    hostconfig_besitz_wie_installation "$1" "$tmp"
+    mv -fT -- "$tmp" "$ziel"
+}
+
+# Gibt nur wohlgeformte Zeilen aus; alles andere in der Datei wird übergangen.
+hostconfig_lokalki_alt_lesen() { # $1 install
+    local f="$1/data/lokalki-alt.kv" zeit datei
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    while IFS='|' read -r zeit datei; do
+        [[ "$zeit" =~ ^[0-9]{1,12}$ && "$datei" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.gguf$ ]] || continue
+        printf '%s|%s\n' "$zeit" "$datei"
+    done < "$f"
+}
+
+hostconfig_lokalki_alte_dateien_vormerken() { # $1 install
+    local alt neu datei zeit faellig bekannt=':'
+    local -a teile=() zeilen=()
     alt=$(hostconfig_env_lesen "$1/data/lokalki.env.hostconfig.bak" POSTBUCH_LOKALKI_DATEIEN)
     neu=$(hostconfig_env_lesen "$1/data/lokalki.env" POSTBUCH_LOKALKI_DATEIEN)
-    [[ -n "$alt" && -n "$neu" ]] || return 0
+    [[ -n "$neu" ]] || return 0
+    faellig=$(( $(date +%s) + HOSTCONFIG_LOKALKI_ALT_FRIST ))
     IFS=':' read -r -a teile <<< "$alt"
     for datei in "${teile[@]}"; do
-        [[ "$datei" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.gguf$ ]] || continue
-        [[ ":$neu:" == *":$datei:"* ]] && continue
-        rm -f -- "${2:?}/${datei:?}" "${2:?}/${datei:?}.part" "${2:?}/.${datei:?}.geprueft"
+        [[ "$datei" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.gguf$ && ":$neu:" != *":$datei:"* ]] || continue
+        zeilen+=("$faellig|$datei"); bekannt+="$datei:"
     done
+    # Frühere Vermerke bleiben, außer die Datei ist wieder in Gebrauch.
+    while IFS='|' read -r zeit datei; do
+        [[ ":$neu:" == *":$datei:"* || "$bekannt" == *":$datei:"* ]] || zeilen+=("$zeit|$datei")
+    done < <(hostconfig_lokalki_alt_lesen "$1")
+    { (( ${#zeilen[@]} == 0 )) || printf '%s\n' "${zeilen[@]}"; } | hostconfig_lokalki_alt_schreiben "$1"
+}
+
+# Läuft bei jedem Takt des Agenten. Rückgabe 0 = etwas gelöscht, 1 = nichts zu tun.
+hostconfig_lokalki_alt_aufraeumen() { # $1 install
+    local install="${1:?}" neu dir jetzt zeit datei geloescht=1 geaendert=false
+    local -a zeilen=()
+    [[ -f "$install/data/lokalki-alt.kv" ]] || return 1
+    dir=$(hostconfig_modelle_dir "$install" lesen) || return 1
+    neu=$(hostconfig_env_lesen "$install/data/lokalki.env" POSTBUCH_LOKALKI_DATEIEN)
+    jetzt=$(date +%s)
+    while IFS='|' read -r zeit datei; do
+        if [[ ":$neu:" == *":$datei:"* ]]; then geaendert=true; continue; fi
+        if (( zeit > jetzt )); then zeilen+=("$zeit|$datei"); continue; fi
+        if rm -f -- "${dir:?}/${datei:?}" "${dir:?}/${datei:?}.part" "${dir:?}/.${datei:?}.geprueft"; then
+            geloescht=0; geaendert=true
+        else
+            zeilen+=("$zeit|$datei")
+        fi
+    done < <(hostconfig_lokalki_alt_lesen "$install")
+    $geaendert || return 1
+    { (( ${#zeilen[@]} == 0 )) || printf '%s\n' "${zeilen[@]}"; } | hostconfig_lokalki_alt_schreiben "$install"
+    return "$geloescht"
 }
 
 hostconfig_lokalki_aus() { # $1 install $2 war-aktiv
@@ -746,15 +910,18 @@ hostconfig_lokalki_aus() { # $1 install $2 war-aktiv
 # Entfernen löscht nur Dateien mit Namen aus dem Manifest bzw. der zuletzt
 # geschriebenen lokalki.env – nie den Ordner und nie per Muster.
 hostconfig_lokalki_entfernen() { # $1 install $2 war-aktiv
-    local install="${1:?}" dir datei roh rest=0
+    local install="${1:?}" dir datei roh wahl rest=0
     local -a namen=() teile=()
     hostconfig_profil_setzen "$install/.env" lokalki aus || return 1
     hostconfig_dienste_entfernen lokalki '^ghcr\.io/ggml-org/llama\.cpp:' llm \
         || { hostconfig_lokalki_ruecktausch "$install" "$2"; return 1; }
     hostconfig_compose_file_setzen "$install" nein || true
-    if hostconfig_lokalki_manifest "$install"; then
+    # Beide Modelle und noch vorgemerkte Dateien: Entfernen gibt den Platz ganz frei.
+    for wahl in $HOSTCONFIG_LOKALKI_MODELLE; do
+        hostconfig_lokalki_manifest "$install" "$wahl" || continue
         for datei in "${LK_DATEIEN[@]}"; do namen+=("$(cut -d'|' -f2 <<< "$datei")"); done
-    fi
+    done
+    while IFS='|' read -r _ datei; do namen+=("$datei"); done < <(hostconfig_lokalki_alt_lesen "$install")
     roh=$(hostconfig_env_lesen "$install/data/lokalki.env" POSTBUCH_LOKALKI_DATEIEN)
     IFS=':' read -r -a teile <<< "$roh"
     namen+=("${teile[@]}")
@@ -766,6 +933,7 @@ hostconfig_lokalki_entfernen() { # $1 install $2 war-aktiv
         done
     fi
     hostconfig_lokalki_env_leeren "$install"
+    (( rest == 0 )) && rm -f -- "${install:?}/data/lokalki-alt.kv"
     return "$rest"
 }
 
@@ -779,6 +947,40 @@ hostconfig_lokalki_entfernen() { # $1 install $2 war-aktiv
 HOSTCONFIG_GRUND=''   # feste Meldung für die Oberfläche; nie Nutzereingaben
 
 hostconfig_ist_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
+
+# Belegter, innen aber freier Teil der virtuellen Platte in Bytes, sonst 0.
+# Gelesen wird nur die Dateigröße am Ort, den install.ps1 verwendet.
+hostconfig_wsl_platte_rest() { # $1 eingehängtes Windows-Laufwerk
+    local -a platten
+    local groesse belegt
+    mapfile -t platten < <(compgen -G "$1/Users/*/wsl/postbuch.net/ext4.vhdx" 2>/dev/null)
+    (( ${#platten[@]} == 1 )) || { printf 0; return; }
+    groesse=$(stat -c %s -- "${platten[0]}" 2>/dev/null)
+    belegt=$(df -B1 --output=used -- / 2>/dev/null | tail -n1 | tr -d ' ')
+    if [[ "$groesse" =~ ^[0-9]+$ && "$belegt" =~ ^[0-9]+$ ]] && (( groesse > belegt )); then
+        printf '%s' $(( groesse - belegt ))
+    else
+        printf 0
+    fi
+}
+
+# Freier Platz in Bytes für einen Ordner. Unter WSL meldet die virtuelle Platte
+# weit mehr, als sie wachsen kann; dort zählt höchstens, was auf dem
+# Windows-Laufwerk frei ist (install.ps1 legt die Instanz ins Benutzerprofil,
+# also auf C:). Ein Ordner unter /mnt/<laufwerk> meldet selbst schon richtig.
+# Gelöschtes gibt die virtuelle Platte nicht an Windows zurück, sie verwendet
+# es selbst wieder; dieser Rest zählt mit, vorsichtig zu neun Zehnteln.
+hostconfig_frei_bytes() {
+    local dir="$1" win="${HOSTCONFIG_WINDOWS_LAUFWERK:-/mnt/c}" frei frei_win rest
+    frei=$(df -B1 --output=avail -- "$dir" 2>/dev/null | tail -n1 | tr -d ' ')
+    if hostconfig_ist_wsl && [[ "$dir" != /mnt/[a-z]/* ]] && mountpoint -q "$win" 2>/dev/null; then
+        frei_win=$(df -B1 --output=avail -- "$win" 2>/dev/null | tail -n1 | tr -d ' ')
+        rest=$(hostconfig_wsl_platte_rest "$win")
+        [[ "$frei_win" =~ ^[0-9]+$ ]] && frei_win=$(( frei_win + rest * 9 / 10 ))
+        if [[ "$frei_win" =~ ^[0-9]+$ ]] && { ! [[ "$frei" =~ ^[0-9]+$ ]] || (( frei_win < frei )); }; then frei="$frei_win"; fi
+    fi
+    printf '%s' "$frei"
+}
 
 hostconfig_ablage_syntax() { # $1 Linux-Pfad
     local p="$1" teil
@@ -976,7 +1178,7 @@ hostconfig_anwenden() { # $1 install-dir $2 typ $3 wert $4 secret(optional)
                     # Bauen nutzt den Cache: Ist das Image schon da, ist das
                     # ein kurzer Abgleich. Sonst lädt der Build das Modell.
                     hostconfig_profil_setzen "$env" embedding an || return 1
-                    hostconfig_compose_befristet 3600 --profile embedding build embedding \
+                    hostconfig_compose_bis_stillstand 3600 --profile embedding build embedding \
                         || { hostconfig_embedding_ruecktausch "$env" "$embedding_war_aktiv"; return 1; }
                     hostconfig_compose --profile embedding up -d --no-deps embedding \
                         || { hostconfig_embedding_ruecktausch "$env" "$embedding_war_aktiv"; return 1; }
@@ -1002,6 +1204,8 @@ hostconfig_anwenden() { # $1 install-dir $2 typ $3 wert $4 secret(optional)
                         || { hostconfig_ruecktausch "$env" "$typ" "$scanner_war_aktiv"; return 1; }
                     ;;
                 lokalki:an)       hostconfig_lokalki_an "$install" "$lokalki_war_aktiv" || return $? ;;
+                lokalki:gemma|lokalki:glimmer)
+                    hostconfig_lokalki_an "$install" "$lokalki_war_aktiv" "${wert#lokalki:}" || return $? ;;
                 lokalki:aus)      hostconfig_lokalki_aus "$install" "$lokalki_war_aktiv" || return 1 ;;
                 lokalki:entfernen) hostconfig_lokalki_entfernen "$install" "$lokalki_war_aktiv" || return 1 ;;
                 *) return 2 ;;

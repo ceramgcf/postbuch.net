@@ -2,7 +2,7 @@
  * service/resolve-duplicate.js — Gemeinsamer Handler für Duplikat-Entscheidungen
  *
  * Wird aufgerufen von:
- *   - routes/actions.js (manuell via UI / Magic-Link)
+ *   - routes/actions.js (manuell via UI)
  *   - duplicate-timeout-job.js (automatisch nach Ablauf)
  *   - discord-gateway.js (Bot-Button-Klick, via setButtonHandler)
  *

@@ -244,7 +244,7 @@ function Grossansicht({ id, inhalt, start, stellen, entfernt, rollen, drehungen,
   const davor = index > 0 ? stellen.get(inhalt[index - 1].seq) : null;
 
   return createPortal(
-    <div className="fixed inset-0 z-[1000] flex flex-col bg-background" role="dialog" aria-modal="true" aria-label="Großansicht">
+    <div className="fixed inset-0 z-[1000] flex flex-col bg-background seiten-safe" role="dialog" aria-modal="true" aria-label="Großansicht">
       <div className="flex items-center gap-2 border-b border-border/60 px-3 py-2 pt-safe">
         <p className="flex-1 text-sm font-medium tabular-nums">Blatt {blatt?.seq} · {index + 1} von {inhalt.length}</p>
         <Button variant="ghost" size="icon" onClick={onSchliessen} aria-label="Großansicht schließen">

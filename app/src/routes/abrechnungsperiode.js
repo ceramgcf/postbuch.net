@@ -57,8 +57,16 @@ import { appLog } from '../app-log.js';
 
 // ── In-Memory-Jobstore für Fortschrittsanzeige ───────────────────────────────
 // Lebt nur im aktuellen Prozess; reicht für einen Einzel-User-Betrieb.
-// Jeder Job wird nach 15 Minuten automatisch aufgeräumt.
+// Das Ergebnis bleibt nach dem Abschluss 15 Minuten abrufbar; große Perioden
+// dürfen selbst länger laufen. JOB_NOTGRENZE_MS räumt nur hängende Jobs ab.
 const jobStore = new Map(); // jobId → { emitter, done, total, label, result, error }
+
+const JOB_ABRUFFRIST_MS = 15 * 60 * 1000;
+const JOB_NOTGRENZE_MS = 6 * 60 * 60 * 1000;
+
+function raeumeJobNach(jobId, ms) {
+  setTimeout(() => jobStore.delete(jobId), ms).unref();
+}
 
 function createJob(jobId) {
   const emitter = new EventEmitter();
@@ -67,7 +75,7 @@ function createJob(jobId) {
   // in job.error und wird beim nächsten Abruf ausgeliefert.
   emitter.on('error', () => {});
   jobStore.set(jobId, { emitter, done: 0, total: 0, label: 'Starte…', result: null, error: null });
-  setTimeout(() => jobStore.delete(jobId), 15 * 60 * 1000);
+  raeumeJobNach(jobId, JOB_NOTGRENZE_MS);
 }
 
 function progressCallback(jobId) {
@@ -189,7 +197,8 @@ router.post('/start', async (req, res) => {
         }
         const job = jobStore.get(jobId);
         if (job) { job.error = err.message; job.emitter.emit('error', err.message); }
-      });
+      })
+      .finally(() => raeumeJobNach(jobId, JOB_ABRUFFRIST_MS));
   } catch (err) {
     appLog('ERROR', 'abrechnungsperiode', `Start fehlgeschlagen (sync): ${err.message}`);
     res.status(500).json({ error: err.message });
@@ -480,19 +489,29 @@ router.post('/periode/null-ap', async (req, res) => {
 });
 
 // POST /api/abrechnungsperiode/periode/restore
-// Body: { person, kostentraeger, periode, postIds, status?, movedKuerzungen? }
+// Body: { person, kostentraeger, periode, postIds, status?, satz?, movedKuerzungen?, movedPins? }
 // status: 'COLLECTING' (default) oder 'OMITTED' (für Undo eines OMITTED-Merges)
 // movedKuerzungen: exakte Kürzungsschlüssel aus dem Merge/Delete-highest-Snapshot,
-// die zusammen mit den Rechnungen zurückgehängt werden.
+// die zusammen mit den Rechnungen zurückgehängt werden; movedPins ebenso (postids).
+// satz: Erstattungssatz der Periode vor dem Entfernen (null = Satz der Person gilt).
 router.post('/periode/restore', async (req, res) => {
   try {
     const args = parsePerioden(req.body);
-    const { postIds, status, movedKuerzungen } = req.body;
+    const { postIds, status, movedKuerzungen, movedPins } = req.body;
+    let satz;
+    if (req.body.satz !== undefined) {
+      satz = req.body.satz === null ? null : Number(req.body.satz);
+      if (satz !== null && (!Number.isFinite(satz) || satz < 0 || satz > 100)) {
+        return res.status(400).json({ error: 'Satz muss zwischen 0 und 100 liegen' });
+      }
+    }
     await restoreCollectingFromMerge({
       ...args,
       postIds: Array.isArray(postIds) ? postIds : [],
       status: status === 'OMITTED' ? 'OMITTED' : 'COLLECTING',
       movedKuerzungen: Array.isArray(movedKuerzungen) ? movedKuerzungen : [],
+      movedPins: Array.isArray(movedPins) ? movedPins : [],
+      satz,
     });
     res.json({ ok: true });
   } catch (err) {

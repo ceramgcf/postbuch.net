@@ -44,7 +44,7 @@ export function AufgabenUmstellungHinweis({ umstellung, mitLink = false, classNa
             {zeilen.map((a) => (
               <li key={a.key} className="text-xs">
                 <span className="font-medium">{a.label}:</span>{' '}
-                <span className="font-mono">{umstellung[a.key].model}</span>
+                <span className="font-mono">{umstellung[a.key].providerId === 'lokal' ? 'Lokales Modell' : umstellung[a.key].model}</span>
                 <span className="text-muted-foreground"> – {herkunft(umstellung[a.key])}</span>
               </li>
             ))}

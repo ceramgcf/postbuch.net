@@ -6,7 +6,7 @@
 
 services:
   llm:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b12182@sha256:77e84a5d6d885c07afbda0ae2fe48f4943f5181c8c8fe3b2e4231e8a1498bb24
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b13719@sha256:06dc57316cfadf981ea168cc95758600125ec78b33ee6fe7617889b843daf809
     deploy:
       resources:
         reservations:

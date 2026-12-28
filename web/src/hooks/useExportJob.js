@@ -23,17 +23,16 @@ export function useExportJob() {
       const postids = await resolvePostIds();
       if (postids.length === 0) return;
 
-      const useJobFlow = (postids.length > 10 || format === 'zip-archiv')
-        && (format === 'zip' || format === 'pdf-merged' || format === 'zip-archiv');
+      const useJobFlow = format !== 'excel';
       if (useJobFlow) {
         const { jobId } = await api.export.startJob({ format, postids, akteid });
         setExportProgress({ step: 0, total: postids.length, format });
-        await new Promise((resolve, reject) => {
+        const fehlend = await new Promise((resolve, reject) => {
           const es = new EventSource(`/api/export/progress/${jobId}`);
           esRef.current = es;
           es.onmessage = (e) => {
             const d = JSON.parse(e.data);
-            if (d.status === 'done') { es.close(); resolve(); }
+            if (d.status === 'done') { es.close(); resolve(d.fehlend || []); }
             else if (d.status === 'error') { es.close(); reject(new Error(d.error || 'Export fehlgeschlagen')); }
             else { setExportProgress(prev => ({ ...prev, step: d.step ?? prev.step })); }
           };
@@ -41,6 +40,10 @@ export function useExportJob() {
         });
         setExportProgress(prev => ({ ...prev, step: prev.total }));
         api.export.downloadJob(jobId);
+        if (fehlend.length > 0) {
+          const liste = fehlend.slice(0, 10).join(', ') + (fehlend.length > 10 ? ' …' : '');
+          alert(`Der Export ist unvollständig: ${fehlend.length} von ${postids.length} Dokumenten waren nicht abrufbar (${liste}). Das Deckblatt nennt sie ebenfalls.`);
+        }
       } else {
         await api.export.download({ format, postids, akteid });
       }

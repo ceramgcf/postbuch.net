@@ -71,7 +71,7 @@ unabhängig von den Einzelschaltern. Darunter entscheidest du je Ereignisart:
 | ![Fehler-Symbol](icons/alert-octagon.svg) **Verarbeitungsfehler**         | Die Pipeline konnte ein Dokument nicht verarbeiten                                         |
 | ![Duplikat-Symbol](icons/copy.svg) **Duplikat-Verdacht**                  | Ein möglicher Doppeleingang wurde gefunden – oder eine offene Entscheidung wurde aufgelöst |
 | ![Wiedervorlage-Symbol](icons/calendar-clock.svg) **Wiedervorlagen**      | Tägliche Erinnerung an fällige Wiedervorlagen                                              |
-| ![Zahlungs-Symbol](icons/euro.svg) **Zahlungsfälligkeiten**               | Tägliche Erinnerung an unbezahlte Rechnungen vor Fälligkeit                                |
+| ![Zahlungs-Symbol](icons/euro.svg) **Zahlungsfälligkeiten**               | Tägliche Erinnerung an unbezahlte Rechnungen vor Fälligkeit und bei Überfälligkeit         |
 
 Alle Kategorien sind standardmäßig an. In der Praxis sind „Neue Dokumente" und
 „Wiederverarbeitungen" die ersten Kandidaten zum Abschalten, sobald der
@@ -94,19 +94,23 @@ sich eine Einstellung:
   Europe/Berlin. Jeder Nutzer hat seine eigene; der Server prüft stündlich, für
   wen gerade die passende Stunde geschlagen hat.
 - **Vorlaufzeit Zahlungserinnerung** – 0 bis 60 Tage, Standard 3. Nur für
-  Zahlungsfälligkeiten. Wiedervorlagen kommen immer **am** Fälligkeitstag, ohne
+  Zahlungsfälligkeiten. Wiedervorlagen kommen **ab** dem Fälligkeitstag, ohne
   Vorlauf.
 
 Was gemeldet wird:
 
 - **Wiedervorlagen**: alles Unerledigte mit Fälligkeit heute oder früher.
   Überfälliges wird ausdrücklich als solches gezählt („Davon 2 überfällig").
-- **Zahlungen**: offene Rechnungen, deren Fälligkeit innerhalb deiner
-  Vorlaufzeit liegt, mit Betrag und Datum; bei mehreren mit Gesamtsumme.
+- **Zahlungen**: offene Rechnungen, die innerhalb deiner Vorlaufzeit fällig
+  werden oder schon überfällig sind, mit offenem Betrag und Datum; bei mehreren
+  mit Gesamtsumme und der Zahl der überfälligen. Überfällige Rechnungen werden
+  jeden Tag gemeldet, bis sie bezahlt sind. Archivierte Rechnungen zählen nicht
+  mit.
 
 Beide fassen zusammen statt zu spammen: eine Nachricht pro Tag und Kategorie,
-nicht eine pro Vorgang. Wer die Erinnerung an einem Tag schon bekommen hat,
-bekommt sie nicht erneut – auch nicht nach einem Neustart des Servers.
+nicht eine pro Vorgang. Das gilt für jede Person einzeln: Wer die Erinnerung an
+einem Tag schon bekommen hat, bekommt sie nicht erneut – auch nicht nach einem
+Neustart des Servers.
 
 Ein Antippen führt zu **Wiedervorlagen** bzw. **Unbezahlt**.
 
@@ -191,7 +195,9 @@ welche Menschen und Rollen den Zielkanal sehen können.
 
 Eine Webhook-URL genügt, wenn es nur ums Senden geht. Discord-Webhooks können
 keine Knopfdrücke entgegennehmen; bei Duplikat-Entscheidungen enthält die
-Nachricht deshalb einen **signierten Direktlink** in die App statt Knöpfen.
+Nachricht deshalb statt Knöpfen einen **Link zur Vergleichsansicht** in der App.
+Wer nicht angemeldet ist, meldet sich zuerst an und landet danach direkt bei der
+Entscheidung.
 
 Ist beides konfiguriert, gewinnt der Bot.
 

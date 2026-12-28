@@ -256,6 +256,17 @@ Bekannte Einschränkungen unter iOS:
   App tatsächlich über „Zum Home-Bildschirm" installiert wurde, nicht im
   normalen Safari-Tab. Auch das ist hier nicht verifiziert.
 
+Besonderheiten der installierten App auf iPhone und iPad:
+
+- **Dateien sichern:** Downloads und Exporte öffnen das Teilen-Menü. Tippe auf
+  **Sichern oder teilen** und wähle **In Dateien sichern**, **Drucken** oder
+  eine andere App.
+- **Neue Version:** Kehrst du nach einem Update in die geöffnete App zurück,
+  erscheint **Neue Version verfügbar**. **Neu laden** startet sie, nicht
+  gespeicherte Eingaben gehen dabei verloren.
+- **Symbol:** iOS übernimmt ein geändertes App-Symbol erst, wenn du die App vom
+  Home-Bildschirm löschst und neu hinzufügst.
+
 Andere Browser auf dem iPhone (Chrome, Edge, Firefox) benutzen dieselbe
 Safari-Engine und bieten den Homescreen-Weg teilweise ebenfalls an. Getestet ist
 auch das nicht.
@@ -281,6 +292,9 @@ Die installierte App wertet die Zurück-Taste deshalb in dieser Reihenfolge aus:
 
 Erst der **zweite** Druck beendet wirklich. „Abbrechen" bringt dich zurück in
 die App.
+
+Auf iPhone und iPad gelten für das Wischen vom linken Rand die Schritte 1 und
+2. Der Dialog zum Beenden entfällt, weil iOS Apps nur selbst schließt.
 
 Der Schutz ist an die Installationserkennung gekoppelt (Anzeigemodus
 `standalone`/`fullscreen`/`minimal-ui`, iOS-Standalone-Flag, Android-Kennung).

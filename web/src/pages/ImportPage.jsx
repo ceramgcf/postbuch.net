@@ -129,25 +129,32 @@ function formatSize(bytes) {
 // Backend-Endpunkt zurückgibt.
 function buildReplaceUndoRedo(postid, result) {
   const { parentId, filename, old, new: nw } = result;
+  // Die Ablage kann beim Verschieben neue IDs vergeben; jeder Schritt meldet sie zurück.
+  let alteId = old.onedriveId;
+  let neueId = nw.onedriveId;
   return {
     description: `PDF ersetzt für ${postid}`,
     undo: async () => {
-      await api.postbuch.restoreReplacedPdf(postid, {
-        activeOnedriveId: nw.onedriveId,
-        restoreOnedriveId: old.onedriveId,
+      const r = await api.postbuch.restoreReplacedPdf(postid, {
+        activeOnedriveId: neueId,
+        restoreOnedriveId: alteId,
         parentId, filename,
         restoreSha256: old.sha256,
         restoreOnedriveModified: old.onedriveModified,
       });
+      alteId = r?.aktivId || alteId;
+      neueId = r?.verworfenId || neueId;
     },
     redo: async () => {
-      await api.postbuch.restoreReplacedPdf(postid, {
-        activeOnedriveId: old.onedriveId,
-        restoreOnedriveId: nw.onedriveId,
+      const r = await api.postbuch.restoreReplacedPdf(postid, {
+        activeOnedriveId: alteId,
+        restoreOnedriveId: neueId,
         parentId, filename,
         restoreSha256: nw.sha256,
         restoreOnedriveModified: nw.onedriveModified,
       });
+      neueId = r?.aktivId || neueId;
+      alteId = r?.verworfenId || alteId;
     },
   };
 }

@@ -13,13 +13,14 @@
 import pool from '../db.js';
 import { getAdapter } from '../lib/storage/index.js';
 import { appLog } from '../app-log.js';
+import { dateiStand, dateiUnveraendert } from './datei-sperre.js';
 
 // ── In-Memory Fetch-Tracking (rein ephemer, kein DB-State) ──────────────────
 //
 // Dedupliziert parallele Downloads pro postid (z. B. wenn der Nutzer
 // dasselbe Dokument erneut öffnet, während der erste Download noch läuft) und
 // hält den Fortschritt für den Poll-Endpoint GET /pdf/fetch-progress bereit.
-const inflightFetches = new Map(); // postid -> Promise
+const inflightFetches = new Map(); // postid|storage_id|Dateistand -> Promise
 const fetchProgress = new Map();   // postid -> { status, receivedBytes, totalBytes }
 const PROGRESS_GRACE_MS = 30_000;  // Eintrag bleibt nach Abschluss kurz abrufbar
 
@@ -34,6 +35,8 @@ export function getFetchProgress(postid) {
  * @returns {Promise<{ pdf: Buffer, filename: string, storageId: string, storageBackend: string, onedriveId: string }>}
  */
 export async function retrieveDocument(postid) {
+  const stand = dateiStand(postid);
+
   // 1. Postbuch-Eintrag laden (Ablage-Referenz + dateiname)
   const docResult = await pool.query(
     `SELECT storage_id, storage_backend, betreff, dokumentart AS art FROM postbuch WHERE postid = $1`,
@@ -65,8 +68,10 @@ export async function retrieveDocument(postid) {
     throw new Error(`Dokument ${postid} hat keine Ablage-ID — kann nicht heruntergeladen werden`);
   }
 
-  if (inflightFetches.has(postid)) {
-    const pdf = await inflightFetches.get(postid);
+  // Ein Download von vor einem Dateitausch zählt nicht mehr.
+  const abruf = `${postid}|${storage_id}|${stand}`;
+  if (inflightFetches.has(abruf)) {
+    const pdf = await inflightFetches.get(abruf);
     return { pdf, filename, ...ref };
   }
 
@@ -79,12 +84,15 @@ export async function retrieveDocument(postid) {
 
     // 4. Cache speichern — awaited, damit der Aufrufer sicher ist, dass der Cache-Eintrag
     //    existiert bevor er antwortet (verhindert Race-Condition beim sofortigen Retry).
-    const base64 = pdf.toString('base64');
+    //    Wurde die Datei während des Downloads getauscht, gehört dieser Inhalt nicht
+    //    mehr in den Cache.
+    if (!dateiUnveraendert(postid, stand)) return pdf;
     try {
       await pool.query(
-        `INSERT INTO post_files (postid, file) VALUES ($1, decode($2, 'base64'))
-         ON CONFLICT (postid) DO UPDATE SET file = decode($2, 'base64')`,
-        [postid, base64]
+        `INSERT INTO post_files (postid, file)
+         SELECT p.postid, $2::bytea FROM postbuch p WHERE p.postid = $1 AND p.storage_id = $3
+         ON CONFLICT (postid) DO NOTHING`,
+        [postid, pdf, storage_id]
       );
     } catch (e) {
       console.error(`[document-retriever] Cache-Speicherung fehlgeschlagen für ${postid}: ${e.message}`);
@@ -96,7 +104,7 @@ export async function retrieveDocument(postid) {
     return pdf;
   })();
 
-  inflightFetches.set(postid, fetchPromise);
+  inflightFetches.set(abruf, fetchPromise);
 
   try {
     const pdf = await fetchPromise;
@@ -106,7 +114,7 @@ export async function retrieveDocument(postid) {
     fetchProgress.set(postid, { status: 'error', receivedBytes: 0, totalBytes: null });
     throw err;
   } finally {
-    inflightFetches.delete(postid);
+    inflightFetches.delete(abruf);
     setTimeout(() => fetchProgress.delete(postid), PROGRESS_GRACE_MS);
   }
 }

@@ -156,7 +156,7 @@ export default function ProviderDialog({
       <DialogDescription>
         {builtin
           ? 'Eingebauter Provider – Typ und Kennung liegen fest, alles andere ist änderbar.'
-          : 'Ein OpenAI-kompatibler Endpunkt: Mistral, Ollama, LM Studio, vLLM, LiteLLM, OpenRouter und viele mehr.'}
+          : 'Ein OpenAI-kompatibler Endpunkt: Ollama, LM Studio, vLLM, LiteLLM, OpenRouter und viele mehr.'}
       </DialogDescription>
 
       <div className="mt-4 space-y-4 max-h-[60vh] overflow-y-auto pr-1">

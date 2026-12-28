@@ -109,7 +109,8 @@ export const VERDICHTET_ZEICHEN = 1200;
  * Werkzeugergebnisse und lange frühere Nachrichten werden auf Anfang und Ende
  * gekürzt, bis der Verlauf wieder deutlich darunter liegt. Die jüngste Runde
  * (ab der letzten Antwort des Modells) und die aktuelle Frage bleiben
- * unangetastet, ebenso Denk- und Werkzeugaufruf-Blöcke des Modells.
+ * unangetastet, ebenso Denk- und Werkzeugaufruf-Blöcke des Modells. Nach einer
+ * Kürzung sind die Denkblöcke ungültig, siehe entferneDenkbloecke().
  *
  * Versteht beide Formate: Anthropic (`tool_result`-Blöcke in einer
  * user-Nachricht) und OpenAI (`role: 'tool'`). Ändert `messages` an Ort und
@@ -157,4 +158,19 @@ export function verdichteVerlauf(messages, provider, { festZeichen = 0 } = {}) {
     if (ausgelassen > 0) { k.set(kurz); gekuerzt++; }
   }
   return gekuerzt;
+}
+
+/**
+ * Entfernt die Denkblöcke des Modells aus dem Verlauf (Anthropic-Format).
+ *
+ * Ein Denkblock gilt nur, solange Systemtext, Werkzeugliste und alle früheren
+ * Nachrichten unverändert sind; Claude Opus 5.6 und Sonnet 5.6 beantworten
+ * Abweichungen mit HTTP 400. Aufzurufen, sobald die Vorgeschichte gekürzt oder
+ * die Werkzeugliste weggelassen wird. Text und Werkzeugaufrufe bleiben stehen.
+ */
+export function entferneDenkbloecke(messages) {
+  for (const m of messages) {
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    m.content = m.content.filter((b) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking');
+  }
 }

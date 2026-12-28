@@ -15,6 +15,7 @@ import { CopyableField } from './CopyableField';
 import { GiroCode } from './GiroCode';
 import { ZahlungField, offenerRestbetrag } from './ZahlungField';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl, ZAHL_UNGUELTIG } from '@/lib/betrag';
 import { SymLinkButton } from './SymLinkButton';
 import { ErstattungAttachDialog } from './ErstattungAttachDialog';
 import { DisputeStatus } from './DisputeField';
@@ -44,6 +45,7 @@ function EditableField({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [zahlFehler, setZahlFehler] = useState(null);
   const { mutate, mutateAsync, isPending, error, reset } = useUpdateArztrechnung();
   const { pushAction } = useUndoHistory();
   const { canWrite } = useAuth();
@@ -57,6 +59,7 @@ function EditableField({
       setDraft(value != null ? String(value) : '');
     }
     reset();
+    setZahlFehler(null);
     setEditing(true);
   }
 
@@ -77,8 +80,9 @@ function EditableField({
   function save() {
     let payload;
     if (type === 'number') {
-      const trimmed = draft.trim();
-      payload = trimmed === '' ? null : trimmed.replace(',', '.');
+      payload = leseZahl(draft);
+      if (Number.isNaN(payload)) { setZahlFehler(ZAHL_UNGUELTIG); return; }
+      setZahlFehler(null);
     } else {
       payload = draft.trim() === '' ? null : draft;
     }
@@ -132,7 +136,7 @@ function EditableField({
             className={`h-7 text-sm ${inputClassName || (type === 'date' ? 'w-[160px]' : 'w-full max-w-[260px]')}`}
             autoFocus
           />}
-          {error && <p className="text-xs text-destructive">{error.message}</p>}
+          {(zahlFehler || error) && <p className="text-xs text-destructive">{zahlFehler || error.message}</p>}
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="sm" onClick={save} disabled={isPending} className="h-6 px-2.5 text-xs gap-1">
               <Check className="h-3 w-3" />{isPending ? 'Speichern…' : 'Speichern'}
@@ -339,12 +343,14 @@ function BreField({ postid, unbeachtlich, jahre, geschaetzt, imZurueckhalten, ue
 function SatzOverrideField({ label, field, overrideValue, personSatz, postid }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [fehler, setFehler] = useState(null);
   const { mutate: setSatz, mutateAsync: setSatzAsync, isPending } = useSetArztrechnungSatz();
   const { pushAction } = useUndoHistory();
   const { canWrite } = useAuth();
 
   function startEdit() {
-    setDraft(overrideValue != null ? String(overrideValue) : '');
+    setDraft(overrideValue != null ? String(Number(overrideValue)).replace('.', ',') : '');
+    setFehler(null);
     setEditing(true);
   }
 
@@ -359,11 +365,18 @@ function SatzOverrideField({ label, field, overrideValue, personSatz, postid }) 
           () => setSatzAsync({ postid, [field]: val }),
         );
       },
+      onError: (err) => setFehler(err?.message || 'Speichern fehlgeschlagen'),
     });
   }
 
   function save() {
-    commit(draft.trim() === '' ? null : parseFloat(draft));
+    const satz = leseZahl(draft);
+    if (satz !== null && !(satz >= 0 && satz <= 100)) {
+      setFehler('Der Erstattungssatz muss zwischen 0 und 100 % liegen.');
+      return;
+    }
+    setFehler(null);
+    commit(satz);
   }
 
   function remove() {
@@ -384,7 +397,7 @@ function SatzOverrideField({ label, field, overrideValue, personSatz, postid }) 
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
             <Input
-              type="number" min="0" max="100" step="0.01"
+              type="text" inputMode="decimal"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder={personSatz != null ? String(personSatz) : '–'}
@@ -393,6 +406,7 @@ function SatzOverrideField({ label, field, overrideValue, personSatz, postid }) 
             />
             <span className="text-sm text-muted-foreground">%</span>
           </div>
+          {fehler && <p className="text-xs text-destructive">{fehler}</p>}
           <p className="text-[11px] text-muted-foreground">
             Leer lassen = Standardsatz aus Personenkonfiguration
             {personSatz != null ? ` (${personSatz} %)` : ' (nicht konfiguriert)'}

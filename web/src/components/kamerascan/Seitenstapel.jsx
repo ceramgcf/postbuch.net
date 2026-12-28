@@ -121,7 +121,7 @@ export function SeitenstapelProvider({ children }) {
       {meldung && (
         <div
           role="status"
-          className="pointer-events-none fixed inset-x-4 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-md items-center gap-2 rounded-xl bg-foreground px-4 py-3 text-sm text-background shadow-lg"
+          className="pointer-events-none fixed inset-x-4 bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] z-40 mx-auto flex max-w-md items-center gap-2 rounded-xl bg-foreground px-4 py-3 text-sm text-background shadow-lg"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           {meldung}

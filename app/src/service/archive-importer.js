@@ -253,6 +253,45 @@ async function nextPostid() {
   return r.rows[0].id;
 }
 
+/**
+ * Vergibt die endgültigen PostIDs eines Pakets. Beibehaltene Quell-IDs stehen
+ * zuerst fest; neue Nummern weichen ihnen aus, sonst bekämen zwei Dokumente
+ * desselben Pakets dieselbe ID.
+ *
+ * @param {{wunsch: string|null, fest?: string}[]} kandidaten  `fest`: schon
+ *   entschieden (übersprungenes Dokument), `wunsch`: Quell-ID, die frei ist
+ * @param {() => Promise<string>} naechste  nächste Nummer der Sequenz
+ * @returns {Promise<string[]>} je Kandidat die endgültige ID
+ */
+export async function vergibPostids(kandidaten, naechste) {
+  const vergeben = new Set();
+  const ergebnis = kandidaten.map(({ wunsch, fest }) => {
+    if (fest) return fest;
+    if (!wunsch || vergeben.has(wunsch)) return null;
+    vergeben.add(wunsch);
+    return wunsch;
+  });
+  for (let i = 0; i < ergebnis.length; i++) {
+    if (ergebnis[i]) continue;
+    let id;
+    do { id = await naechste(); } while (vergeben.has(id));
+    vergeben.add(id);
+    ergebnis[i] = id;
+  }
+  return ergebnis;
+}
+
+/** Hebt die PostID-Sequenz an, damit sie eine importierte Nummer nie erneut vergibt. */
+async function hebeSequenzAn(nummer) {
+  if (!(nummer > 0)) return;
+  await query(
+    `SELECT setval('postbuch.postbuch_seq', GREATEST((SELECT last_value FROM postbuch.postbuch_seq), $1), true)`,
+    [nummer],
+  );
+}
+
+const postidNummer = (id) => Number(/^P(\d{6})$/.exec(id || '')?.[1] ?? 0);
+
 // ── ENUM-Werte laden (Validierung von art/status) ──────────────────────────────
 async function loadEnumSet(enumType) {
   const r = await query(`SELECT unnest(enum_range(NULL::${enumType}))::text AS v`);
@@ -466,6 +505,7 @@ export async function importArchive(zipPath, {
     // Metadatenzeile (kein Fachdaten-/Embedding-Inhalt) bleibt für Pass B übrig.
     const remap = new Map(); // alteId → finaleId
     const plan = [];
+    const kandidaten = []; // je Planzeile die Vorgabe für vergibPostids()
     let geprueft = 0;
     const sourceIds = new Set();
     const kuerzungsBezuege = new Set(); // `${arz_postid}\u0000${arz_subid}` aus dem Paket
@@ -552,21 +592,18 @@ export async function importArchive(zipPath, {
         ? (await query(`SELECT 1 FROM postbuch.postbuch WHERE postid = $1`, [orig])).rows.length > 0
         : true;
 
-      let action = 'insert', finalPostid = orig;
-      if (conflictMode === 'skip') {
-        if (shaRow.rows.length) { action = 'skip'; finalPostid = shaRow.rows[0].postid; }
-        else finalPostid = (!orig || origTaken) ? await nextPostid() : orig;
-      } else { // createNew
-        finalPostid = await nextPostid();
-      }
-
-      if (orig) remap.set(orig, finalPostid);
+      const uebersprungen = conflictMode === 'skip' && shaRow.rows.length > 0;
+      const action = uebersprungen ? 'skip' : 'insert';
+      kandidaten.push({
+        fest: uebersprungen ? shaRow.rows[0].postid : undefined,
+        wunsch: conflictMode === 'skip' && !origTaken ? orig : null,
+      });
       plan.push({
         entryName: entry.fileName,
         pdfEntryName: pdfName,
         sourcePostid: orig ?? null,
         action,
-        finalPostid,
+        finalPostid: null, // vergibt vergibPostids() nach der Prüfung des ganzen Pakets
         detailType: doc.detail?.type ?? null,
       });
     }
@@ -604,6 +641,15 @@ export async function importArchive(zipPath, {
     };
     report.personenZuordnung = [...zuordnung].map(([quelle, ziel]) => ({ quelle, ziel }));
 
+    // Die Sequenz steigt vor dem ersten Einfügen über alle beibehaltenen
+    // Nummern, damit ein gleichzeitig eingehendes Dokument keine davon bekommt.
+    await hebeSequenzAn(Math.max(0, ...kandidaten.map((k) => postidNummer(k.wunsch))));
+    const postids = await vergibPostids(kandidaten, nextPostid);
+    plan.forEach((zeile, i) => {
+      zeile.finalPostid = postids[i];
+      if (zeile.sourcePostid) remap.set(zeile.sourcePostid, postids[i]);
+    });
+
     // Erstattungsbescheide ans Ende: ihre Einzelpositionen/Kürzungen referenzieren
     // Arztrechnungen per FK — diese müssen vorher (committed) existieren.
     plan.sort((a, b) => {
@@ -628,7 +674,6 @@ export async function importArchive(zipPath, {
     };
 
     // ── Pass B: Ausführen ────────────────────────────────────────────────────
-    let maxPostNum = 0;
     const neuAngelegt = new Set();
     const ersetzungen = []; // { neu, altQuelle, zahlungen, fileName }
     let doneCount = 0;
@@ -901,9 +946,6 @@ export async function importArchive(zipPath, {
             console.warn(`[archive-import] Embedding-Nachgenerierung fehlgeschlagen für ${finalPostid}: ${e.message}`));
         }
 
-        const m = /^P(\d{6})$/.exec(finalPostid);
-        if (m) maxPostNum = Math.max(maxPostNum, parseInt(m[1], 10));
-
         report.imported++;
         neuAngelegt.add(finalPostid);
         report.items.push({ file: fileName, postid: finalPostid, status: 'imported' });
@@ -959,14 +1001,6 @@ export async function importArchive(zipPath, {
         console.warn(`[archive-import] Ersetzung ${e.neu} → ${alt} nicht übernommen: ${err.message}`);
         report.omittedRelations.push({ file: e.fileName, relation: 'ersetzt.rechnung', sourcePostid: e.altQuelle });
       }
-    }
-
-    // postbuch-Sequence anheben (Identität importierter IDs bewahren ohne künftige Kollision)
-    if (maxPostNum > 0) {
-      await query(
-        `SELECT setval('postbuch.postbuch_seq', GREATEST((SELECT last_value FROM postbuch.postbuch_seq), $1), true)`,
-        [maxPostNum]
-      ).catch(() => {});
     }
 
     appLog('INFO', 'archive-import',

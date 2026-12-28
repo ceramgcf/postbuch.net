@@ -19,7 +19,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { writeFile, readFile, mkdir, rm } from 'fs/promises';
 import { randomUUID } from 'crypto';
-import { PDFDocument } from 'pdf-lib';
+import { ladePdf } from './pdf.js';
 import { scanGrayBuffer } from '@undecaf/zbar-wasm';
 import { mitRechenplatz } from './ressourcen.js';
 
@@ -200,7 +200,7 @@ function benenne(inhalt) {
  * @returns {Promise<Array<{ seite: number, name: string, typ: string, inhalt: string }>>}
  */
 export async function scanQrCodes(pdfBuffer) {
-  const doc = await PDFDocument.load(pdfBuffer, { updateMetadata: false });
+  const doc = await ladePdf(pdfBuffer);
   const seitenGesamt = doc.getPageCount();
   const seitenZuScannen = Math.min(seitenGesamt, MAX_SEITEN);
   if (seitenZuScannen < 1) return [];

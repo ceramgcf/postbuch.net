@@ -18,6 +18,9 @@
  * Provider nicht konfiguriert"). Wer die Empfehlung nicht bekommt, will wissen
  * warum – sonst wirkt das Feature kaputt statt ehrlich.
  *
+ * Läuft das gewählte Embedding-Modell lokal (`lokalAktiv`), zeigt die Zeile
+ * keine Empfehlung.
+ *
  * Die Zeile mit `art === 'embedding'` ist ein Sonderfall: „Alle übernehmen"
  * richtet sie ein, solange kein Modell gewählt ist, wechselt aber nie ein
  * bereits gewähltes (das entscheidet der Server). Der Wechsel läuft über einen
@@ -168,7 +171,7 @@ export default function EmpfehlungenCard({ llmGesperrt = false, embeddingGesperr
   // Nur ein BEREITS gewähltes Embedding-Modell ist vom Sammelknopf ausgenommen.
   // Ist keins gesetzt, richtet „Alle übernehmen" es mit ein.
   const klassen = (data?.klassen || []).filter((k) => !ohneEmbedding || k.art !== 'embedding');
-  const embeddingGesetzt = !ohneEmbedding && klassen.some((k) => k.art === 'embedding' && k.gesetzt);
+  const embeddingGesetzt = !ohneEmbedding && klassen.some((k) => k.art === 'embedding' && k.gesetzt && !k.lokalAktiv);
   const empfehlungenSichtbar = !!data && (!online || abo);
 
   return (
@@ -269,7 +272,7 @@ export default function EmpfehlungenCard({ llmGesperrt = false, embeddingGesperr
                   // Nur Kandidaten VOR dem gewählten Treffer wurden tatsächlich
                   // übersprungen. Nachrangige Alternativen bleiben Alternativen.
                   const gewaehlterIndex = g ? kl.kandidaten.findIndex((k) => k.rang === g.rang) : -1;
-                  const uebersprungen = gewaehlterIndex >= 0
+                  const uebersprungen = kl.lokalAktiv ? [] : gewaehlterIndex >= 0
                     ? kl.kandidaten.slice(0, gewaehlterIndex).filter((k) => k.status !== 'ok')
                     : kl.kandidaten.filter((k) => k.status !== 'ok');
                   const istEmbedding = kl.art === 'embedding';
@@ -280,9 +283,9 @@ export default function EmpfehlungenCard({ llmGesperrt = false, embeddingGesperr
                         <div className="min-w-0 flex-1">
                           <p className="text-sm font-medium">{kl.label}</p>
                           <p className="text-xs text-muted-foreground font-mono [overflow-wrap:anywhere]">
-                            {kl.aktuell?.model || '–'}
+                            {kl.aktuell?.anzeige || kl.aktuell?.model || '–'}
                             {g && <span className="font-sans"> → </span>}
-                            {g && <span className="text-foreground">{g.model}</span>}
+                            {g && <span className="text-foreground">{g.anzeige || g.model}</span>}
                           </p>
                           {g && (
                             <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -291,7 +294,12 @@ export default function EmpfehlungenCard({ llmGesperrt = false, embeddingGesperr
                               {g.notiz && <> · {g.notiz}</>}
                             </p>
                           )}
-                          {!g && (
+                          {kl.lokalAktiv && (
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              Läuft lokal, ohne Cloud. Ein Wechsel ist nicht nötig.
+                            </p>
+                          )}
+                          {!g && !kl.lokalAktiv && (
                             <p className="text-[11px] text-muted-foreground mt-0.5">
                               {kl.kandidaten.length ? 'Kein Kandidat mit Zugriff.' : 'Keine Empfehlung.'}
                             </p>
@@ -308,7 +316,7 @@ export default function EmpfehlungenCard({ llmGesperrt = false, embeddingGesperr
                             ? <span className="text-[11px] text-muted-foreground">
                                 {istEmbedding ? 'Embedding-Provider fehlt' : 'Sprachmodell-Provider fehlt'}
                               </span>
-                            : kl.bereitsAktiv
+                            : kl.bereitsAktiv || kl.lokalAktiv
                               ? <span className="text-[11px] text-emerald-600 dark:text-emerald-500 flex items-center gap-1"><Check className="h-3.5 w-3.5" />aktiv</span>
                               : g && (
                                 <Button

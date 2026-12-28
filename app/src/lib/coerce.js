@@ -137,3 +137,34 @@ export function toStr(val) {
   const s = String(val).trim();
   return s || null;
 }
+
+/**
+ * Zahl aus einem Eingabefeld der Oberfläche oder der API: null für ein leeres
+ * Feld, NaN für Unlesbares. Der Aufrufer weist NaN mit einer Meldung ab, damit
+ * eine falsch verstandene Eingabe nie als anderer Betrag gespeichert wird.
+ *
+ * @returns {number|null}
+ */
+export function leseEingabezahl(raw) {
+  if (raw == null) return null;
+  if (typeof raw === 'string' && raw.trim() === '') return null;
+  return toNumeric(raw) ?? NaN;
+}
+
+/**
+ * Kalendertag aus einem Datumsfeld (`JJJJ-MM-TT`, optional mit Uhrzeit): null
+ * für ein leeres Feld, undefined für einen Tag, den es nicht gibt.
+ *
+ * @returns {string|null|undefined}
+ */
+export function leseKalendertag(raw) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (s === '') return null;
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/);
+  if (!m) return undefined;
+  const [y, mo, d] = m.slice(1).map(Number);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (y < 1900 || dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return undefined;
+  return `${m[1]}-${m[2]}-${m[3]}`;
+}

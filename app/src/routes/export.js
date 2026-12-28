@@ -12,9 +12,9 @@
  *
  * Hinweise:
  *  - PDF/ZIP: Deckblatt aus pdfkit, PDFs via retrieveDocument (Cache + Ablage).
- *             Bei diesen Darstellungs-Exporten werden fehlende PDFs weiterhin
- *             toleriert; die Dokumentenübergabe bricht bei Unvollständigkeit ab.
- *  - Excel:   Spalten wie in PostbuchTable + OneDrive-Link; kein PDF-Abruf nötig.
+ *             Nicht abrufbare PDFs nennt das Deckblatt, der Job meldet sie als
+ *             `fehlend`; die Dokumentenübergabe bricht bei Unvollständigkeit ab.
+ *  - Excel:   Spalten wie in PostbuchTable + Link in die Ablage; kein PDF-Abruf nötig.
  *  - ZIP:     Windows-kompatibel (archiver nutzt UTF-8, ab Win10 vollständig unterstützt).
  *  - Dokumentenübergabe: PDF plus dokumenteigene Fachdaten, ohne Instanzkontext.
  */
@@ -28,10 +28,12 @@ import { join, dirname } from 'path';
 import { randomUUID } from 'crypto';
 import { createWriteStream, createReadStream } from 'fs';
 import { unlink, writeFile } from 'fs/promises';
+import { pipeline } from 'stream/promises';
 import { query }    from '../db.js';
 import { retrieveDocument } from '../service/document-retriever.js';
 import { mergePdfs, countPdfPages, addPdfLinkAnnotations } from '../lib/pdf.js';
 import { generateCoverPage } from '../lib/cover-page.js';
+import { heuteISO }          from '../lib/datum.js';
 import { appLog }            from '../app-log.js';
 import { loadDynamicSettings } from '../config.js';
 import { buildDocJson, buildManifest } from '../service/archive-exporter.js';
@@ -39,18 +41,29 @@ import { buildDocJson, buildManifest } from '../service/archive-exporter.js';
 const router = Router();
 
 // ── Async-Job-Store ────────────────────────────────────────────────────────────
-// jobId → { status, step, total, filePath, filename, contentType, error }
+// jobId → { status, step, total, filePath, filename, contentType, error, fehlend }
 const jobs = new Map();
+
+/** So lange bleibt ein beendeter Export abholbar (Frist ab Fertigstellung). */
+const JOB_AUFBEWAHRUNG_MS = 10 * 60 * 1000;
 
 function createJob({ total, filename, contentType }) {
   const jobId = randomUUID();
-  jobs.set(jobId, { status: 'running', step: 0, total, filePath: null, filename, contentType, error: null });
-  setTimeout(() => {
-    const job = jobs.get(jobId);
-    if (job?.filePath) unlink(job.filePath).catch(() => {});
-    jobs.delete(jobId);
-  }, 10 * 60 * 1000);
+  jobs.set(jobId, {
+    status: 'running', step: 0, total, filePath: null, filename, contentType, error: null, fehlend: [],
+  });
   return jobId;
+}
+
+/** Beendet einen Job und räumt Datei und Eintrag nach der Aufbewahrungsfrist ab. */
+function beendeJob(jobId, ergebnis) {
+  const job = jobs.get(jobId);
+  if (!job) return;
+  Object.assign(job, ergebnis);
+  setTimeout(() => {
+    if (job.filePath) unlink(job.filePath).catch(() => {});
+    jobs.delete(jobId);
+  }, JOB_AUFBEWAHRUNG_MS).unref();
 }
 
 // GET /api/export/progress/:jobId — SSE-Fortschritt
@@ -71,7 +84,7 @@ router.get('/progress/:jobId', (req, res) => {
   const tick = () => {
     const j = jobs.get(req.params.jobId);
     if (!j) { send({ status: 'error', error: 'Job nicht gefunden' }); clearInterval(iv); res.end(); return; }
-    send({ status: j.status, step: j.step, total: j.total, error: j.error });
+    send({ status: j.status, step: j.step, total: j.total, error: j.error, fehlend: j.fehlend });
     if (j.status === 'done' || j.status === 'error') { clearInterval(iv); res.end(); }
   };
 
@@ -92,11 +105,15 @@ router.get('/download/:jobId', async (req, res) => {
     'Cache-Control':       'no-store',
   });
 
-  const stream = createReadStream(job.filePath);
-  stream.pipe(res);
-  const cleanup = () => { unlink(job.filePath).catch(() => {}); jobs.delete(jobId); };
-  stream.on('end', cleanup);
-  stream.on('error', cleanup);
+  try {
+    await pipeline(createReadStream(job.filePath), res);
+  } catch (err) {
+    // Abgebrochener Download: Die Datei bleibt bis zum Fristende abholbar.
+    console.warn(`[export] Download ${jobId} nicht vollständig: ${err.message}`);
+    return;
+  }
+  unlink(job.filePath).catch(() => {});
+  jobs.delete(jobId);
 });
 
 const __dir_export = dirname(fileURLToPath(import.meta.url));
@@ -342,7 +359,7 @@ router.post('/', async (req, res) => {
     // ──────────────────────────────────────────────────────────────────────────
     if (format === 'excel') {
       const wb = new ExcelJS.Workbook();
-      wb.creator  = 'Postbuch';
+      wb.creator  = 'postbuch.net';
       wb.created  = exportedAt;
 
       // Akte-Metadaten-Tabellenblatt
@@ -376,7 +393,7 @@ router.post('/', async (req, res) => {
         { header: 'Betreff',      key: 'betreff',      width: 48 },
         { header: 'Betrag',       key: 'betrag',       width: 13 },
         { header: 'Status',       key: 'status',       width: 20 },
-        { header: 'OneDrive-Link',key: 'link',         width: 55 },
+        { header: 'Link',         key: 'link',         width: 55 },
       ];
 
       // Header style
@@ -419,7 +436,7 @@ router.post('/', async (req, res) => {
 
       const filename = akte
         ? `Akte_${akte.akteid}_Dokumente.xlsx`
-        : `Dokumentenexport_${exportedAt.toISOString().slice(0, 10)}.xlsx`;
+        : `Dokumentenexport_${heuteISO(exportedAt)}.xlsx`;
 
       res.set({
         'Content-Type':        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -443,17 +460,17 @@ router.post('/', async (req, res) => {
       const isZip      = format === 'zip';
       const isArchiv   = format === 'zip-archiv';
       const filename   = isArchiv
-        ? `Dokumentenuebergabe_${exportedAt.toISOString().slice(0, 10)}.zip`
+        ? `Dokumentenuebergabe_${heuteISO(exportedAt)}.zip`
         : akte
           ? `Akte_${akte.akteid}${isZip ? '.zip' : '.pdf'}`
-          : `Dokumentenexport_${exportedAt.toISOString().slice(0, 10)}${isZip ? '.zip' : '.pdf'}`;
+          : `Dokumentenexport_${heuteISO(exportedAt)}${isZip ? '.zip' : '.pdf'}`;
       const contentType = (isZip || isArchiv) ? 'application/zip' : 'application/pdf';
 
       const jobId  = createJob({ total: docs.length, filename, contentType });
       const runner = isArchiv ? runZipArchivJob : isZip ? runZipJob : runMergeJob;
       runner(jobId, { docs, akte, exportedAt, instanceName }).catch(err => {
-        const job = jobs.get(jobId);
-        if (job) { job.status = 'error'; job.error = err.message; }
+        beendeJob(jobId, { status: 'error', error: err.message });
+        appLog('ERROR', 'export', `Export fehlgeschlagen: ${err.message}`);
         console.error(`[export] Job ${jobId} fehlgeschlagen:`, err);
       });
 
@@ -462,48 +479,11 @@ router.post('/', async (req, res) => {
     }
 
     if (format === 'pdf-merged') {
-      // ── 1. Alle Dokument-PDFs vorab laden + Seitenzahl ermitteln ───────────
-      const fetchedDocs = [];
-      for (const d of docs) {
-        try {
-          const { pdf } = await retrieveDocument(d.postid);
-          const pageCount = await countPdfPages(pdf);
-          fetchedDocs.push({ doc: d, pdf, pageCount });
-        } catch (err) {
-          console.warn(`[export] PDF für ${d.postid} nicht verfügbar: ${err.message}`);
-          fetchedDocs.push({ doc: d, pdf: null, pageCount: 0 });
-        }
-      }
-
-      // ── 2. Deckblatt erzeugen (mit Zeilen-Bounding-Boxes) ─────────────────
-      const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName });
-
-      // ── 3. PDFs zusammenführen ────────────────────────────────────────────
-      const pdfBuffers = [rawCover, ...fetchedDocs.filter(f => f.pdf).map(f => f.pdf)];
-      const merged = await mergePdfs(pdfBuffers);
-
-      // ── 4. Sprungmarken-Annotationen im Deckblatt einfügen ────────────────
-      // Startseiten berechnen: nach dem Deckblatt folgen die Dokument-PDFs
-      // in der Reihenfolge der fetchedDocs (nur die, für die ein PDF existiert).
-      const coverPageCount = await countPdfPages(rawCover);
-      let runningPage = coverPageCount; // 0-basierter Index der ersten Seite nach Deckblatt
-      const annotations = fetchedDocs.map((fd, i) => {
-        if (!fd.pdf) return null;
-        const bbox = rowBBoxes[i];
-        const ann = {
-          pageIndex: bbox.pageIndex,
-          x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h,
-          action: { type: 'GoTo', pageIndex: runningPage },
-        };
-        runningPage += fd.pageCount;
-        return ann;
-      });
-
-      const mergedWithLinks = await addPdfLinkAnnotations(merged, annotations);
+      const { pdf: mergedWithLinks, fehlend } = await baueGesamtPdf({ docs, akte, exportedAt, instanceName });
 
       const filename = akte
         ? `Akte_${akte.akteid}.pdf`
-        : `Dokumentenexport_${exportedAt.toISOString().slice(0, 10)}.pdf`;
+        : `Dokumentenexport_${heuteISO(exportedAt)}.pdf`;
 
       res.set({
         'Content-Type':        'application/pdf',
@@ -512,42 +492,14 @@ router.post('/', async (req, res) => {
         'Cache-Control':       'no-store',
       });
 
-      appLog('INFO', 'export', `PDF-Merge-Export: ${docs.length} Dokumente`, { entity: akteid ? 'akte' : 'postbuch', entityId: akteid || null });
+      appLog('INFO', 'export', `PDF-Merge-Export: ${docs.length - fehlend.length} von ${docs.length} Dokumenten`, { entity: akteid ? 'akte' : 'postbuch', entityId: akteid || null });
       return res.send(mergedWithLinks);
     }
 
     if (format === 'zip') {
-      // ── 1. Dateinamen vorab berechnen (ohne PDFs zu laden) ────────────────
-      const docFilenames = docs.map((d, i) => {
-        const num = seqNum(i + 1, docs.length);
-        const betreff = safeName(d.betreff, 150);
-        return akte
-          ? `${akte.akteid}_${num} ${d.postid}${betreff ? ' ' + betreff : ''}.pdf`
-          : `${num} ${d.postid}${betreff ? ' ' + betreff : ''}.pdf`;
-      });
-
-      // ── 2. Deckblatt erzeugen (mit Zeilen-Bounding-Boxes) ─────────────────
-      const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName });
-
-      // ── 3. Relative URI-Links ins Deckblatt einfügen ──────────────────────
-      // Link-Ziel: relativer Dateiname (URI-kodiert) – nach dem Entpacken der
-      // ZIP liegen alle Dateien im selben Verzeichnis neben dem Deckblatt.
-      const annotations = docs.map((d, i) => {
-        const bbox = rowBBoxes[i];
-        return {
-          pageIndex: bbox.pageIndex,
-          x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h,
-          action: { type: 'URI', uri: encodeURI(docFilenames[i]) },
-        };
-      });
-      const coverPdf = await addPdfLinkAnnotations(rawCover, annotations);
-
-      // ── 4. ZIP streamen – PDFs einzeln laden und sofort in den Stream schreiben ──
-      // Niemals alle PDFs gleichzeitig im RAM: jeder Buffer wird nach archive.append()
-      // freigegeben, bevor das nächste Dokument geladen wird.
       const zipFilename = akte
         ? `Akte_${akte.akteid}.zip`
-        : `Dokumentenexport_${exportedAt.toISOString().slice(0, 10)}.zip`;
+        : `Dokumentenexport_${heuteISO(exportedAt)}.zip`;
 
       res.set({
         'Content-Type':        'application/zip',
@@ -558,27 +510,16 @@ router.post('/', async (req, res) => {
       const archive = new ZipArchive({ zlib: { level: 1 } });
       archive.pipe(res);
 
-      const coverFilename = akte ? 'Übersicht.pdf' : 'Deckblatt.pdf';
-      archive.append(coverPdf, { name: coverFilename });
-
-      for (let i = 0; i < docs.length; i++) {
-        try {
-          const { pdf } = await retrieveDocument(docs[i].postid);
-          archive.append(pdf, { name: docFilenames[i] });
-        } catch (err) {
-          console.warn(`[export] PDF für ${docs[i].postid} nicht verfügbar: ${err.message}`);
-        }
-      }
-
+      const { fehlend } = await fuelleZip(archive, { docs, akte, exportedAt, instanceName });
       await archive.finalize();
-      appLog('INFO', 'export', `ZIP-Export: ${docs.length} Dokumente`, { entity: akteid ? 'akte' : 'postbuch', entityId: akteid || null });
+      appLog('INFO', 'export', `ZIP-Export: ${docs.length - fehlend.length} von ${docs.length} Dokumenten`, { entity: akteid ? 'akte' : 'postbuch', entityId: akteid || null });
       return;
     }
 
     if (format === 'zip-archiv') {
       res.set({
         'Content-Type':        'application/zip',
-        'Content-Disposition': `attachment; filename="Dokumentenuebergabe_${exportedAt.toISOString().slice(0, 10)}.zip"`,
+        'Content-Disposition': `attachment; filename="Dokumentenuebergabe_${heuteISO(exportedAt)}.zip"`,
         'Cache-Control':       'no-store',
       });
       const archive = new ZipArchive({ zlib: { level: 1 } });
@@ -602,49 +543,140 @@ router.post('/', async (req, res) => {
 
 // ── Async-Job-Verarbeitung ─────────────────────────────────────────────────────
 
-async function runZipJob(jobId, { docs, akte, exportedAt, instanceName }) {
-  const job = jobs.get(jobId);
+/** Lädt ein Dokument für PDF- und ZIP-Export; null, wenn die Datei nicht abrufbar ist. */
+async function ladePdf(postid) {
+  try {
+    const { pdf } = await retrieveDocument(postid);
+    if (!pdf) throw new Error('keine Datei');
+    return pdf;
+  } catch (err) {
+    console.warn(`[export] PDF für ${postid} nicht verfügbar: ${err.message}`);
+    return null;
+  }
+}
 
-  const docFilenames = docs.map((d, i) => {
+/** Protokolliert fehlende Dokumente; ein Export ganz ohne Dokumente ist ein Fehler. */
+function pruefeFehlende(fehlend, docs) {
+  if (fehlend.length === 0) return;
+  if (fehlend.length === docs.length) {
+    throw new Error('Keines der Dokumente konnte aus der Ablage geladen werden');
+  }
+  appLog('WARN', 'export',
+    `Export unvollständig, nicht abrufbar: ${fehlend.join(', ').slice(0, 500)}`);
+}
+
+/**
+ * Füllt das Archiv mit allen abrufbaren PDFs und dem Deckblatt. Die PDFs werden
+ * einzeln geladen und sofort angehängt. Das Deckblatt folgt zuletzt, weil es
+ * die nicht abrufbaren Dokumente nennt; seine Zeilen verlinken die Dateien
+ * relativ, nach dem Entpacken liegen alle im selben Verzeichnis.
+ *
+ * @returns {Promise<{fehlend: string[]}>} postids ohne abrufbare Datei
+ */
+async function fuelleZip(archive, { docs, akte, exportedAt, instanceName, onStep }) {
+  const dateinamen = docs.map((d, i) => {
     const num = seqNum(i + 1, docs.length);
     const betreff = safeName(d.betreff, 150);
-    return akte
-      ? `${akte.akteid}_${num} ${d.postid}${betreff ? ' ' + betreff : ''}.pdf`
-      : `${num} ${d.postid}${betreff ? ' ' + betreff : ''}.pdf`;
+    return `${akte ? `${akte.akteid}_` : ''}${num} ${d.postid}${betreff ? ' ' + betreff : ''}.pdf`;
   });
 
-  const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName });
+  const fehlend = [];
+  for (let i = 0; i < docs.length; i++) {
+    const pdf = await ladePdf(docs[i].postid);
+    if (pdf) archive.append(pdf, { name: dateinamen[i] });
+    else fehlend.push(docs[i].postid);
+    onStep?.(i + 1);
+  }
+  pruefeFehlende(fehlend, docs);
+
+  const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName, fehlend });
   const annotations = docs.map((d, i) => {
+    if (fehlend.includes(d.postid)) return null;
     const bbox = rowBBoxes[i];
     return { pageIndex: bbox.pageIndex, x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h,
-             action: { type: 'URI', uri: encodeURI(docFilenames[i]) } };
+             action: { type: 'URI', uri: encodeURIComponent(dateinamen[i]) } };
   });
-  const coverPdf = await addPdfLinkAnnotations(rawCover, annotations);
+  archive.append(await addPdfLinkAnnotations(rawCover, annotations),
+    { name: akte ? 'Übersicht.pdf' : 'Deckblatt.pdf' });
+  return { fehlend };
+}
 
-  const tmpPath = `/tmp/export-${jobId}.zip`;
-  const output  = createWriteStream(tmpPath);
-  const archive = new ZipArchive({ zlib: { level: 1 } });
-  archive.pipe(output);
-  archive.append(coverPdf, { name: akte ? 'Übersicht.pdf' : 'Deckblatt.pdf' });
-
-  for (let i = 0; i < docs.length; i++) {
-    try {
-      const { pdf } = await retrieveDocument(docs[i].postid);
-      archive.append(pdf, { name: docFilenames[i] });
-    } catch (err) {
-      console.warn(`[export] PDF für ${docs[i].postid} nicht verfügbar: ${err.message}`);
+/**
+ * Fügt Deckblatt und alle abrufbaren PDFs zusammen; die Deckblattzeilen
+ * springen auf die erste Seite ihres Dokuments.
+ *
+ * @returns {Promise<{pdf: Uint8Array, fehlend: string[]}>}
+ */
+async function baueGesamtPdf({ docs, akte, exportedAt, instanceName, onStep }) {
+  const geladen = [];
+  for (const d of docs) {
+    let pdf = await ladePdf(d.postid);
+    let seiten = 0;
+    if (pdf) {
+      try {
+        seiten = await countPdfPages(pdf);
+      } catch (err) {
+        console.warn(`[export] PDF für ${d.postid} nicht lesbar: ${err.message}`);
+        pdf = null;
+      }
     }
-    job.step = i + 1;
+    geladen.push({ postid: d.postid, pdf, seiten });
+    onStep?.(geladen.length);
   }
+  const fehlend = geladen.filter((g) => !g.pdf).map((g) => g.postid);
+  pruefeFehlende(fehlend, docs);
 
-  await new Promise((resolve, reject) => {
-    output.on('close', resolve);
-    archive.on('error', reject);
-    archive.finalize();
+  const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName, fehlend });
+  const merged = await mergePdfs([rawCover, ...geladen.filter((g) => g.pdf).map((g) => g.pdf)]);
+
+  let naechsteSeite = await countPdfPages(rawCover); // 0-basierter Index der ersten Seite nach dem Deckblatt
+  const annotations = geladen.map((g, i) => {
+    if (!g.pdf) return null;
+    const bbox = rowBBoxes[i];
+    const ann = { pageIndex: bbox.pageIndex, x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h,
+                  action: { type: 'GoTo', pageIndex: naechsteSeite } };
+    naechsteSeite += g.seiten;
+    return ann;
   });
+  return { pdf: await addPdfLinkAnnotations(merged, annotations), fehlend };
+}
 
-  job.filePath = tmpPath;
-  job.status   = 'done';
+/**
+ * Schreibt ein ZIP in eine Datei. Schreibfehler (z. B. voller Datenträger)
+ * lehnen das Versprechen ab, die angefangene Datei wird dann entfernt.
+ *
+ * @param {string} pfad
+ * @param {(archive: ZipArchive) => Promise<any>} fuellen
+ */
+async function schreibeZipDatei(pfad, fuellen) {
+  const output  = createWriteStream(pfad);
+  const archive = new ZipArchive({ zlib: { level: 1 } });
+  const geschrieben = new Promise((resolve, reject) => {
+    output.on('close', resolve);
+    output.on('error', reject);
+    archive.on('error', reject);
+  });
+  geschrieben.catch(() => {}); // Ablehnung wird unten abgewartet
+  archive.pipe(output);
+  try {
+    const ergebnis = await fuellen(archive);
+    archive.finalize().catch(() => {}); // Fehler kommt über das error-Ereignis
+    await geschrieben;
+    return ergebnis;
+  } catch (err) {
+    archive.abort();
+    output.destroy();
+    await unlink(pfad).catch(() => {});
+    throw err;
+  }
+}
+
+async function runZipJob(jobId, opts) {
+  const job = jobs.get(jobId);
+  const filePath = `/tmp/export-${jobId}.zip`;
+  const { fehlend } = await schreibeZipDatei(filePath, (archive) =>
+    fuelleZip(archive, { ...opts, onStep: (s) => { job.step = s; } }));
+  beendeJob(jobId, { status: 'done', filePath, fehlend });
 }
 
 // ── Dokumentenübergabe (re-importierbares Dokumentenpaket) ───────────────────
@@ -693,66 +725,23 @@ async function appendArchive(archive, docs, { instanceName, exportedAt, onStep }
 
 async function runZipArchivJob(jobId, { docs, exportedAt, instanceName }) {
   const job = jobs.get(jobId);
-  const tmpPath = `/tmp/export-${jobId}.zip`;
-  const output  = createWriteStream(tmpPath);
-  const archive = new ZipArchive({ zlib: { level: 1 } });
-  archive.pipe(output);
-  try {
-    await appendArchive(archive, docs, { instanceName, exportedAt, onStep: (s) => { job.step = s; } });
-
-    await new Promise((resolve, reject) => {
-      output.on('close', resolve);
-      archive.on('error', reject);
-      archive.finalize();
-    });
-
-    job.filePath = tmpPath;
-    job.status   = 'done';
-  } catch (err) {
-    archive.abort();
-    output.destroy();
-    await unlink(tmpPath).catch(() => {});
-    throw err;
-  }
+  const filePath = `/tmp/export-${jobId}.zip`;
+  await schreibeZipDatei(filePath, (archive) =>
+    appendArchive(archive, docs, { instanceName, exportedAt, onStep: (s) => { job.step = s; } }));
+  beendeJob(jobId, { status: 'done', filePath });
 }
 
-async function runMergeJob(jobId, { docs, akte, exportedAt, instanceName }) {
+async function runMergeJob(jobId, opts) {
   const job = jobs.get(jobId);
-  const fetchedDocs = [];
-
-  for (const d of docs) {
-    try {
-      const { pdf } = await retrieveDocument(d.postid);
-      const pageCount = await countPdfPages(pdf);
-      fetchedDocs.push({ doc: d, pdf, pageCount });
-    } catch (err) {
-      console.warn(`[export] PDF für ${d.postid} nicht verfügbar: ${err.message}`);
-      fetchedDocs.push({ doc: d, pdf: null, pageCount: 0 });
-    }
-    job.step = fetchedDocs.length;
+  const filePath = `/tmp/export-${jobId}.pdf`;
+  const { pdf, fehlend } = await baueGesamtPdf({ ...opts, onStep: (s) => { job.step = s; } });
+  try {
+    await writeFile(filePath, pdf);
+  } catch (err) {
+    await unlink(filePath).catch(() => {});
+    throw err;
   }
-
-  const { pdf: rawCover, rowBBoxes } = await generateCoverPage({ docs, akte, exportedAt, instanceName });
-  const pdfBuffers = [rawCover, ...fetchedDocs.filter(f => f.pdf).map(f => f.pdf)];
-  const merged = await mergePdfs(pdfBuffers);
-
-  const coverPageCount = await countPdfPages(rawCover);
-  let runningPage = coverPageCount;
-  const annotations = fetchedDocs.map((fd, i) => {
-    if (!fd.pdf) return null;
-    const bbox = rowBBoxes[i];
-    const ann  = { pageIndex: bbox.pageIndex, x: bbox.x, y: bbox.y, w: bbox.w, h: bbox.h,
-                   action: { type: 'GoTo', pageIndex: runningPage } };
-    runningPage += fd.pageCount;
-    return ann;
-  });
-
-  const mergedWithLinks = await addPdfLinkAnnotations(merged, annotations);
-  const tmpPath = `/tmp/export-${jobId}.pdf`;
-  await writeFile(tmpPath, mergedWithLinks);
-
-  job.filePath = tmpPath;
-  job.status   = 'done';
+  beendeJob(jobId, { status: 'done', filePath, fehlend });
 }
 
 export default router;

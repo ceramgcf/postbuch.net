@@ -28,7 +28,8 @@ import { verschluesselungsStatus } from '../lib/backup-encryption.js';
 import * as lokal from '../lib/storage/lokal.js';
 import { nachRestoreBild, nachRestoreMarkieren, nachRestoreErledigt } from '../service/stack-profil.js';
 import { lokalProviderSoll, lokalenProviderBeiAntwortAktivieren } from '../service/lokalki-provider.js';
-import { modellZustaende } from '../lib/embedding-dienst.js';
+import { geraeteRamMb, modellZustaende } from '../lib/embedding-dienst.js';
+import { eingebauteVorgabe, eingebautesModell } from '../lib/embedding-eingebaut.js';
 import { guardedFetchJson } from '../lib/net-guard.js';
 
 const router = Router();
@@ -363,13 +364,13 @@ async function ermittleLadevorgang({ agent, workingProviders, embeddingGewaehlt,
       const text = lauf.phase === 'download'
         ? `Das Modell der lokalen KI wird heruntergeladen${hatZahlen ? `: ${gb(lauf.fortschrittBytes)} von ${gb(lauf.gesamtBytes)} GB (${prozent} %)` : ''}.`
         : lauf.phase === 'pruefung' ? 'Die heruntergeladene Modelldatei wird geprüft.'
-        : lauf.phase === 'image' ? 'Das Programm der lokalen KI wird heruntergeladen (je nach Rechner 1 bis 4,5 GB, ohne Fortschrittsanzeige).'
+        : lauf.phase === 'image' ? 'Das Programm, das die lokale KI ausführt, wird heruntergeladen (je nach Rechner 1 bis 4,5 GB, ohne Fortschrittsanzeige). Das KI-Modell selbst ist ein eigener, größerer Download.'
         : lauf.phase === 'start'
           ? (sonde === 'laedt' ? 'Die lokale KI lädt ihr Modell in den Arbeitsspeicher.' : 'Die lokale KI wird gestartet.')
         : 'Die Einrichtung der lokalen KI wird vorbereitet (Speicherplatz und Arbeitsspeicher werden geprüft).';
       // Beim Laden des Programms (docker pull) gibt es keinen Zwischenstand –
-      // der Text bleibt auch bei gesundem Download gleich. Dort begrenzt die
-      // Frist des Host-Agenten; ein Stillstand lässt sich nicht erkennen.
+      // der Text bleibt auch bei gesundem Download gleich. Einen Stillstand
+      // erkennt dort der Host-Agent am Datenverkehr und bricht selbst ab.
       r.lokaleKi = { prozent, dauer: true, text, ohneStillstand: lauf.phase === 'image' };
     } else if (angefordert) {
       r.lokaleKi = { prozent: null, dauer: true, text: 'Die Einrichtung der lokalen KI ist angefordert und beginnt gleich.' };
@@ -395,6 +396,19 @@ async function ermittleLadevorgang({ agent, workingProviders, embeddingGewaehlt,
     }
   }
   return r;
+}
+
+/** Statustext des antwortenden Embedding-Dienstes, solange nötig mit Ladestand. */
+function eingebautBereitText(m) {
+  if (m?.zustand === 'laedt' || m?.zustand === 'fehlt') {
+    return `Der eingebaute Embedding-Dienst läuft. Sein Modell ${m.label} lädt im Hintergrund`
+      + `${Number.isFinite(m.prozent) ? ` (${m.prozent} %)` : ''}; du kannst weitermachen.`;
+  }
+  if (m?.zustand === 'fehler') {
+    return `Der eingebaute Embedding-Dienst läuft, sein Modell ${m.label} ließ sich aber noch nicht herunterladen. `
+      + 'postbuch.net versucht es automatisch erneut.';
+  }
+  return `Der eingebaute Embedding-Dienst${m ? ` (${m.label})` : ''} ist einsatzbereit.`;
 }
 
 async function baueIstpruefung(settings, { aiPruefen = false, storageSelbsttest = false } = {}) {
@@ -475,6 +489,9 @@ async function baueIstpruefung(settings, { aiPruefen = false, storageSelbsttest 
     embeddingGewaehlt: nurEmbedding.has(embedding.providerId),
     embeddingBereit: embeddingKonfiguriert,
   });
+  // Der Dienst antwortet schon, sein Modell kann aber noch im Hintergrund laden.
+  const embeddingModell = embeddingKonfiguriert && nurEmbedding.has(embedding.providerId)
+    ? (await modellZustaende().catch(() => null))?.modelle.find((m) => m.model === embedding.model) : null;
   const pflichtmodelleOk = modellklassen.filter((x) => x.pflicht).every((x) => x.ok);
   // Eine eingetragene Adresse ist noch keine Konfiguration: erst der Abruf der
   // Fähigkeiten beweist, dass unter der URL wirklich ein eSCL-Scanner steht.
@@ -594,7 +611,7 @@ async function baueIstpruefung(settings, { aiPruefen = false, storageSelbsttest 
       true,
       nurEmbedding.has(embedding.providerId)
         ? (embeddingKonfiguriert
-          ? 'Der eingebaute Embedding-Dienst ist einsatzbereit.'
+          ? eingebautBereitText(embeddingModell)
           : (ladevorgang.embedding
             ? `${ladevorgang.embedding.text}${ladevorgang.embedding.dauer ? ' Das kann einige Minuten dauern.' : ''}`
             : 'Der eingebaute Embedding-Dienst antwortet noch nicht.'))
@@ -611,6 +628,7 @@ async function baueIstpruefung(settings, { aiPruefen = false, storageSelbsttest 
         embeddingProviders,
         embeddingKonfiguriert,
         embeddingEingebaut: nurEmbedding.has(embedding.providerId),
+        embeddingVorgabe: eingebautesModell(eingebauteVorgabe(geraeteRamMb()).model),
         embedding: { providerId: embedding.providerId, model: embedding.model, dim: embedding.dim },
         embeddingExplizit: !!settings.llm_embedding?.model,
         modellSignatur: aktuelleKiModellSignatur,

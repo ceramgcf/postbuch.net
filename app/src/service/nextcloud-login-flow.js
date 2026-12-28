@@ -100,6 +100,20 @@ function assertGleicherOrigin(kandidat, erwarteterOrigin, feld) {
   return u;
 }
 
+/** Liegen Dokumente dieser Instanz in der Nextcloud? */
+export async function nextcloudHatDokumente() {
+  const r = await db.query(
+    "SELECT EXISTS (SELECT 1 FROM postbuch.postbuch WHERE storage_backend = 'nextcloud') AS vorhanden",
+  );
+  return r.rows[0].vorhanden === true;
+}
+
+/** Nextcloud unterscheidet bei Benutzernamen nicht zwischen Groß und Klein. */
+export function istAnderesKonto(bisher, neu) {
+  const a = String(bisher || '').trim().toLowerCase();
+  return a !== '' && a !== String(neu || '').trim().toLowerCase();
+}
+
 async function speichereCredentials(username, appPassword) {
   await db.query(
     `INSERT INTO postbuch._settings (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
@@ -193,7 +207,7 @@ export async function flowStarten() {
 /** Erkennbarer Gerätename, damit der Nutzer das App-Passwort gezielt widerrufen kann. */
 async function geraeteName(settings) {
   const instanz = String(settings?.instance_name || 'Postbuch').replace(/[^\w .-]/g, '').slice(0, 40);
-  return `Postbuch (${instanz || 'Postbuch'})`;
+  return `postbuch.net (${instanz || 'Postbuch'})`;
 }
 
 /**
@@ -285,6 +299,19 @@ async function pollSchleife({ pollUrl, token, allowPrivate, origin, flow }) {
       return;
     }
 
+    // Die Dokumente sind über Pfade und IDs des bisherigen Kontos verknüpft.
+    const settings = await loadDynamicSettings();
+    const inBenutzung = (settings.storage_backend || 'onedrive') === 'nextcloud' || await nextcloudHatDokumente();
+    if (inBenutzung && istAnderesKonto(settings.nextcloud_username, loginName)) {
+      flow.status = 'fehler';
+      flow.fehler = `Du hast dich als „${loginName}“ angemeldet, die vorhandenen Dokumente gehören aber zum `
+        + `Konto „${settings.nextcloud_username}“. Es wurde nichts geändert. Greift das neue Konto auf dieselben `
+        + 'Dateien zu, trage es über „Benutzername & App-Passwort“ ein und bestätige es dort.';
+      appLog('WARN', 'nextcloud', 'Login-Flow mit anderem Konto abgelehnt, weil Dokumente vorhanden sind');
+      return;
+    }
+
+    if (flow.abbruch.signal.aborted) return;
     await speichereCredentials(loginName, appPassword);
     flow.username = loginName;
     flow.status = 'fertig';

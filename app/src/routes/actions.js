@@ -12,7 +12,6 @@ import * as failedHandler from '../service/failed-handler.js';
 import * as suspensionStore from '../service/suspension-store.js';
 import { retrieveDocument } from '../service/document-retriever.js';
 import { erkenneScanMitTextebene } from '../lib/pdf.js';
-import { verify as verifyToken } from '../lib/decision-token.js';
 import { getAktiveCodes } from '../lib/taxonomie.js';
 import {
   isCompatible,
@@ -410,31 +409,17 @@ router.post('/delete/:postid', async (req, res) => {
   }
 });
 
-// POST /api/actions/duplicate-decision/:jobId — Duplikat-Entscheidung (UI oder Magic-Link)
+// POST /api/actions/duplicate-decision/:jobId – Duplikat-Entscheidung aus der Oberfläche
 router.post('/duplicate-decision/:jobId', async (req, res) => {
   try {
     const { jobId } = req.params;
-    const { decision, token } = req.body || {};
+    const { decision } = req.body || {};
 
     if (!['replace', 'discard', 'keep_both'].includes(decision)) {
       return res.status(400).json({ error: 'Ungültige Entscheidung (replace|discard|keep_both)' });
     }
 
-    // Authentifizierung: entweder Session (UI) oder JWT-Token (Magic-Link)
-    const isAuthenticated = req.session?.authenticated === true;
-    let tokenValid = false;
-    if (token) {
-      try {
-        const payload = await verifyToken(token);
-        tokenValid = payload?.jobId === jobId && payload?.exp > Math.floor(Date.now() / 1000);
-      } catch { /* invalid token */ }
-    }
-
-    if (!isAuthenticated && !tokenValid) {
-      return res.status(401).json({ error: 'Nicht autorisiert' });
-    }
-
-    const source = isAuthenticated ? `ui:${req.session.user}` : 'magic-link';
+    const source = `ui:${req.session.username}`;
     const result = await resolveDuplicate({ jobId, decision, source });
 
     if (!result.ok) {

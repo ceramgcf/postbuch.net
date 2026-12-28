@@ -236,6 +236,7 @@ export async function bewerteKandidaten(rows, extractedData, kiPruefung = null) 
     fremdesZeichen: pb.fremdesZeichen,
     betrag:     extractedData.arztrechnung?.gesamtbetrag
               ?? extractedData.generischeRechnung?.gesamtbetrag
+              ?? extractedData.handwerkerrechnung?.gesamtbetrag
               ?? extractedData.erstattungsbescheid?.erstattungsbetrag,
   };
 

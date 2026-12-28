@@ -78,7 +78,7 @@ import {
 } from './service/pipeline-file-journal.js';
 import { starteErstattungsbescheidVerarbeitung } from './service/document-inserter.js';
 import { startHelpEmbeddingJob } from './service/help-corpus.js';
-import { eingebautesEmbeddingAbgleichen, embeddingSchwellenErgaenzen } from './service/embedding-neuberechnung.js';
+import { eingebautesEmbeddingAbgleichen, eingebautesModellVorbereiten, embeddingSchwellenErgaenzen } from './service/embedding-neuberechnung.js';
 import { leseAgentStatus } from './lib/update-agent-datei.js';
 import { startNachRestoreDienste } from './service/stack-profil.js';
 
@@ -155,12 +155,11 @@ if (!hasConfiguredSessionSecret) {
   console.warn('[security] SESSION_SECRET fehlt (DB + ENV). Verwende temporäres Laufzeit-Secret bis zur Konfiguration.');
 }
 
-// Das globale 100-MB-Limit gibt es für Dokument-Uploads. Der Profil-Import ist
-// ein Formular mit höchstens 4000 Zeichen Profiltext — der bekommt sein eigenes,
-// kleines Limit. Muss VOR dem globalen Parser stehen: der erste greifende
-// json-Parser setzt req._body, jeder weitere überspringt den Body dann.
-app.use('/api/kostentraeger-profile', express.json({ limit: '100kb' }));
-app.use(express.json({ limit: '100mb' }));
+// JSON-Bodys vor der Anmeldung: nur kleine, und nur auf den offenen Pfaden, die
+// einen brauchen. Der Parser für große Bodys (Dokument-Uploads) steht erst
+// hinter dem Auth-Gate, damit niemand ohne Anmeldung den Speicher füllen kann.
+// Der MCP-Adapter parst selbst hinter seiner Bearer-Prüfung.
+app.use(['/api/auth', '/api/onedrive-auth', '/api/webhooks'], express.json({ limit: '100kb' }));
 
 // Sessions in Postgres statt im MemoryStore: überleben `--force-recreate` (hier
 // Alltag) und leaken keinen Speicher. Tabelle steht in base_schema.sql, deshalb
@@ -309,7 +308,7 @@ app.use('/setup', setupRestoreRouter);
 // Bewusst VOR dem globalen requireAuth-Gate montiert (analog /api/webhooks):
 // externe KI-Agenten authentifizieren sich per Bearer-Token, nicht per Cookie.
 // Read-only per Konstruktion (runChatAgent writeEnabled=false im Adapter).
-app.use('/api/mcp', requireBearer, mcpRouter);
+app.use('/api/mcp', requireBearer, express.json({ limit: '4mb' }), mcpRouter);
 
 // ── Global auth gate for all remaining /api/* routes ──────────────────────────
 app.use('/api', requireAuth);
@@ -324,6 +323,14 @@ app.use('/api', (req, res, next) => {
   }
   next();
 });
+
+// ── Request-Bodys ─────────────────────────────────────────────────────────────
+// Das 100-MB-Limit gibt es für Dokument-Uploads. Der Profil-Import ist ein
+// Formular mit höchstens 4000 Zeichen Profiltext und bekommt sein eigenes,
+// kleines Limit. Es muss VOR dem großen Parser stehen: Der erste greifende
+// json-Parser liest den Body, jeder weitere überspringt ihn dann.
+app.use('/api/kostentraeger-profile', express.json({ limit: '100kb' }));
+app.use('/api', express.json({ limit: '100mb' }));
 
 // ── Protected routes ──────────────────────────────────────────────────────────
 app.use('/api/postbuch', postbuchRouter);
@@ -449,7 +456,9 @@ app.listen(PORT, () => {
     .catch(err => console.warn('[embedding] Eingebautes Modell nicht abgleichbar:', err.message))
     .then(() => embeddingSchwellenErgaenzen())
     .catch(err => console.warn('[embedding] Schwellen nicht ergänzt:', err.message))
-    .finally(() => startHelpEmbeddingJob({ reason: 'app-start' }));
+    .finally(() => startHelpEmbeddingJob({ reason: 'app-start' }))
+    .then(() => eingebautesModellVorbereiten())
+    .catch(err => console.warn('[embedding] Modell nicht vorbereitet:', err.message));
   // Discord-Gateway: Button-Interactions für Duplikat-Entscheidungen (nur wenn Bot konfiguriert)
   setButtonHandler(async (jobId, decision, _interactionId, _token, username) => {
     await resolveDuplicate({ jobId, decision, source: `discord:${username}` });

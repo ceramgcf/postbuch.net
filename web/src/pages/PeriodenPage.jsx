@@ -4,6 +4,7 @@ import { usePerioden, usePeriodenRechnungen, usePeriodenPins, useKuerzungen, use
 import { useUndoHistory } from '@/hooks/useUndoHistory';
 import { useAbrechnungLauncher } from '@/hooks/useAbrechnungLauncher';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl } from '@/lib/betrag';
 import { useDarstellung } from '@/hooks/useDarstellung';
 import { ListenZeile, ListenGruppe, punkt } from '@/components/listen/ListenZeile';
 import { api } from '@/api/client';
@@ -963,7 +964,7 @@ function RemoveCollectingDialog({ open, request, onClose }) {
       pushAction(
         `Höchste SAMMELT-Periode #${periode} gelöscht (${person}/${kostentraeger})`,
         async () => {
-          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result.movedPostIds || [], undefined, result.movedKuerzungen || []);
+          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result);
           invalidate();
         },
         async () => {
@@ -978,7 +979,7 @@ function RemoveCollectingDialog({ open, request, onClose }) {
       pushAction(
         `Periode #${periode} in #${highestCollectingPeriode} gemergt (${person}/${kostentraeger})`,
         async () => {
-          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result.movedPostIds || [], undefined, result.movedKuerzungen || []);
+          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result);
           invalidate();
         },
         async () => {
@@ -1011,7 +1012,7 @@ function RemoveCollectingDialog({ open, request, onClose }) {
     pushAction(
       `Periode #${periode} (${person}/${kostentraeger}) entfernt, AP genullt (${result.clearedPostIds?.length || 0} Rg.)`,
       async () => {
-        await api.abrechnungsperiode.restore(person, kostentraeger, periode, result.clearedPostIds || []);
+        await api.abrechnungsperiode.restore(person, kostentraeger, periode, result);
         invalidate();
       },
       async () => {
@@ -1142,13 +1143,6 @@ function RemoveCollectingDialog({ open, request, onClose }) {
 // Erstattungssatz einer SAMMELT- oder ZURÜCKGEHALTEN-Periode und bei
 // ZURÜCKGEHALTEN die BRE-Schwelle ändern (POST /periode/bearbeiten).
 // Leerer Satz = Satz der Person gilt.
-function zahlAusEingabe(text) {
-  const t = String(text ?? '').trim().replace(',', '.');
-  if (t === '') return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : NaN;
-}
-
 function alsEingabe(wert) {
   if (wert == null || wert === '') return '';
   return String(Number(wert)).replace('.', ',');
@@ -1170,7 +1164,7 @@ function PeriodeBearbeitenDialog({ open, request, onClose }) {
   const invalidate = () => qc.invalidateQueries({ queryKey: ['analyse', 'perioden'] });
 
   const ausBreBerechnen = () => {
-    const bre = zahlAusEingabe(breText);
+    const bre = leseZahl(breText);
     if (bre == null || Number.isNaN(bre) || bre < 0) {
       setFehler('Bitte einen BRE-Betrag ab 0 eingeben.');
       return;
@@ -1180,12 +1174,12 @@ function PeriodeBearbeitenDialog({ open, request, onClose }) {
   };
 
   const handleSave = async () => {
-    const satz = zahlAusEingabe(satzText);
+    const satz = leseZahl(satzText);
     if (Number.isNaN(satz) || (satz != null && (satz < 0 || satz > 100))) {
       setFehler('Der Erstattungssatz muss zwischen 0 und 100 % liegen.');
       return;
     }
-    const schwelle = istWithheld ? zahlAusEingabe(schwelleText) : undefined;
+    const schwelle = istWithheld ? leseZahl(schwelleText) : undefined;
     if (istWithheld && (schwelle == null || Number.isNaN(schwelle) || schwelle < 0)) {
       setFehler('Die BRE-Schwelle muss ein Betrag ab 0 sein.');
       return;
@@ -1381,7 +1375,7 @@ function ConfirmMergeOmittedDialog({ open, request, onClose }) {
       pushAction(
         `AUSGELASSEN-Periode #${periode} in SAMMELT-Periode #${targetPeriode} gemergt (${person}/${kostentraeger})`,
         async () => {
-          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result.movedPostIds || [], 'OMITTED', result.movedKuerzungen || []);
+          await api.abrechnungsperiode.restore(person, kostentraeger, periode, result, 'OMITTED');
           invalidate();
         },
         async () => {

@@ -173,7 +173,7 @@ export default function EckenEditor({ fotoUrl, breite, hoehe, ecken: start, erka
           </p>
         )}
       </div>
-      <div className="grid grid-cols-3 gap-1 bg-black px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 text-white">
+      <div className="grid grid-cols-3 gap-1 bg-black px-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] pt-2 text-white">
         <WerkzeugKnopf onClick={() => setEcken(start)} icon={RotateCcw} label="Zurücksetzen" />
         <WerkzeugKnopf onClick={() => setEcken(standardEcken(breite, hoehe, 0))} icon={Maximize} label="Ganzes Bild" />
         <WerkzeugKnopf onClick={() => onUebernehmen(ecken)} icon={Check} label="Übernehmen" disabled={!gueltig} betont />

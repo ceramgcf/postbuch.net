@@ -527,17 +527,18 @@ export async function pruefeUndRepariere(rohdaten, settings, meta = {}) {
   // gegeben. Fehlt der Fachblock danach noch, wird er leer angelegt: Das
   // Dokument wird gespeichert, der Block ist nachzutragen.
   const reparaturen = [];
-  const fachblockFehler = pruefeFachblockStruktur(data, taxonomie);
-  if (fachblockFehler) {
+  const sichereFachblock = () => {
+    const fachblockFehler = pruefeFachblockStruktur(data, taxonomie);
+    if (!fachblockFehler) return;
     const ergaenzt = ergaenzeFachblock(data, taxonomie);
-    if (ergaenzt) {
-      reparaturen.push({
-        feld: ergaenzt.fachblock, regel: 'FACHBLOCK', roh: kuerzeWert(fachblockFehler),
-        ergebnis: 'ergaenzt', neu: null, fehlend: ergaenzt.fehlend,
-      });
-      appLog('WARN', 'extract-validator', `${fachblockFehler} – leer angelegt`, meta);
-    }
-  }
+    if (!ergaenzt) return;
+    reparaturen.push({
+      feld: ergaenzt.fachblock, regel: 'FACHBLOCK', roh: kuerzeWert(fachblockFehler),
+      ergebnis: 'ergaenzt', neu: null, fehlend: ergaenzt.fehlend,
+    });
+    appLog('WARN', 'extract-validator', `${fachblockFehler} – leer angelegt`, meta);
+  };
+  sichereFachblock();
 
   const verstoesse = validiere(data, lxdCodes);
 
@@ -611,6 +612,23 @@ export async function pruefeUndRepariere(rohdaten, settings, meta = {}) {
         ergebnis: 'unreparierbar', neu: null,
       });
     }
+  }
+
+  // Eine korrigierte Klassifikation kann einen anderen Fachblock verlangen. Ein
+  // dabei umgehängter Block ist noch ungeprüft: Unlesbares wird darin geleert.
+  if (!fatal) {
+    if (ordneFachblockZu(data, taxonomie)) {
+      for (const v of validiere(data, lxdCodes)) {
+        if (v.koerziert === undefined && !v.nullbar) continue;
+        const neu = v.koerziert ?? null;
+        setzeAn(data, v.pfad, neu);
+        reparaturen.push({
+          feld: v.pfad, regel: v.regel, roh: kuerzeWert(v.wert),
+          ergebnis: neu === null ? 'genullt' : 'koerziert', neu: neu === null ? null : kuerzeWert(neu),
+        });
+      }
+    }
+    sichereFachblock();
   }
 
   if (reparaturen.length) {

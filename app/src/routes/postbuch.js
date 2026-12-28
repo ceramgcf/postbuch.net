@@ -11,7 +11,9 @@ import { appLog } from '../app-log.js';
 import { loadDynamicSettings, getAblageEbenen } from '../config.js';
 import { verschiebeAnSollort, zieheNachBehandelterPerson } from '../service/ablage-sollort.js';
 import * as suspensionStore from '../service/suspension-store.js';
-import { verify as verifyToken } from '../lib/decision-token.js';
+import { heuteISO } from '../lib/datum.js';
+import { leseEingabezahl, leseKalendertag } from '../lib/coerce.js';
+import { wechselePatient } from '../service/rechnung-patient.js';
 import {
   setEbpZuordnung, addKuerzung, updateKuerzung, deleteKuerzung, matchingZusammenfassung,
 } from '../service/erstattungsbescheid.js';
@@ -42,7 +44,7 @@ import {
   ersetzeRechnung, hebeErsetzungAuf, ermittleKandidaten, ladeErsetzung, ladeRechnungKurz,
 } from '../service/rechnung-ersetzung.js';
 import { eigeneDokumenteBedingung, istEingeschraenkt } from '../middleware/lesebereich.js';
-import { parsePersonenAuswahl } from '../lib/personen-auswahl.js';
+import { kleineNamen, parsePersonenAuswahl } from '../lib/personen-auswahl.js';
 import { kodiereCursor, dekodiereCursor, keysetBedingung } from '../lib/keyset-cursor.js';
 import {
   oeffneSichereDokumentloeschung,
@@ -202,7 +204,7 @@ router.get('/', async (req, res) => {
 
         // Exakter Kurzname-Vergleich statt Teilstring: sonst träfe „Jona“ auch
         // „Jonas“. Der Filterwert stammt ohnehin aus der Kurznamen-Auswahl.
-        const namen = `ANY($${paramIdx}::text[])`;
+        const namen = kleineNamen(paramIdx);
         if (personAsAdressat) {
           personRoleConditions.push(`LOWER(p.familienmitglied) = ${namen}`);
         }
@@ -484,25 +486,10 @@ router.get('/pending-decisions', async (req, res) => {
   }
 });
 
-// GET /api/postbuch/pending-decisions/:jobId — Einzelne Suspension (Session ODER Token)
+// GET /api/postbuch/pending-decisions/:jobId – Einzelne Suspension
 router.get('/pending-decisions/:jobId', async (req, res) => {
   try {
     const { jobId } = req.params;
-    const { token } = req.query;
-
-    // Authentifizierung: Session oder Magic-Link-Token
-    const isAuthenticated = req.session?.authenticated === true;
-    let tokenValid = false;
-    if (token) {
-      try {
-        const payload = await verifyToken(token);
-        tokenValid = payload?.jobId === jobId && payload?.exp > Math.floor(Date.now() / 1000);
-      } catch { /* invalid */ }
-    }
-
-    if (!isAuthenticated && !tokenValid) {
-      return res.status(401).json({ error: 'Nicht autorisiert' });
-    }
 
     const suspension = await suspensionStore.get(jobId);
     if (!suspension) {
@@ -943,6 +930,9 @@ router.patch('/:postid', async (req, res) => {
         } else if (field === 'schlagwoerter') {
           updates.push(`${field} = $${paramIdx}::text[]`);
         } else if (field === 'briefdatum') {
+          if (leseKalendertag(req.body[field]) === undefined) {
+            return res.status(400).json({ error: 'Ungültiges Briefdatum' });
+          }
           updates.push(`${field} = $${paramIdx}::date`);
         } else if (field === 'verbleib_id') {
           const v = req.body[field];
@@ -1068,7 +1058,7 @@ router.post('/:postid/bezahlt', async (req, res) => {
 
     const { bezahlt_am } = req.body;
     // Allow explicit null to clear the date; only default to today if not provided at all
-    const date = 'bezahlt_am' in req.body ? (bezahlt_am ?? null) : new Date().toISOString().split('T')[0];
+    const date = 'bezahlt_am' in req.body ? (bezahlt_am ?? null) : heuteISO();
 
     if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(date))) {
       return res.status(400).json({ error: 'Ungültiges Datum' });
@@ -1203,8 +1193,8 @@ router.put('/:postid/bestritten', async (req, res) => {
     const raw = req.body?.bestritten_betrag;
     let amount = null;
     if (raw !== null && raw !== undefined && raw !== '') {
-      amount = typeof raw === 'number' ? raw : Number(String(raw).replace(',', '.'));
-      if (!Number.isFinite(amount) || amount <= 0) {
+      amount = leseEingabezahl(raw);
+      if (amount === null || !Number.isFinite(amount) || amount <= 0) {
         return res.status(400).json({ error: 'Der bestrittene Betrag muss größer als 0 sein.' });
       }
     }
@@ -1366,12 +1356,12 @@ router.post('/:postid/replace-pdf/restore', async (req, res) => {
       restoreSha256, restoreOnedriveModified,
     } = req.body || {};
 
-    await restorePdf(postid, {
+    const ids = await restorePdf(postid, {
       activeOnedriveId, restoreOnedriveId, parentId, filename,
       restoreSha256, restoreOnedriveModified,
     });
 
-    res.json({ ok: true });
+    res.json({ ok: true, ...ids });
   } catch (err) {
     console.error('POST /api/postbuch/:postid/replace-pdf/restore error:', err);
     appLog('ERROR', 'postbuch',
@@ -1433,8 +1423,8 @@ router.patch('/:postid/arztrechnung/satz', async (req, res) => {
     if ('pkv_satz_override' in body) {
       const v = body.pkv_satz_override;
       if (v !== null) {
-        const n = parseFloat(v);
-        if (isNaN(n) || n < 0 || n > 100) {
+        const n = leseEingabezahl(v);
+        if (n === null || Number.isNaN(n) || n < 0 || n > 100) {
           return res.status(400).json({ error: 'pkv_satz_override muss zwischen 0 und 100 liegen' });
         }
         fields.pkv_satz_override = n;
@@ -1446,8 +1436,8 @@ router.patch('/:postid/arztrechnung/satz', async (req, res) => {
     if ('beihilfe_satz_override' in body) {
       const v = body.beihilfe_satz_override;
       if (v !== null) {
-        const n = parseFloat(v);
-        if (isNaN(n) || n < 0 || n > 100) {
+        const n = leseEingabezahl(v);
+        if (n === null || Number.isNaN(n) || n < 0 || n > 100) {
           return res.status(400).json({ error: 'beihilfe_satz_override muss zwischen 0 und 100 liegen' });
         }
         fields.beihilfe_satz_override = n;
@@ -1748,7 +1738,8 @@ router.patch('/:postid/handwerkerrechnung', async (req, res) => {
     }
     for (const f of dateFields) {
       if (f in req.body) {
-        const v = normalizeText(req.body[f]);
+        const v = leseKalendertag(req.body[f]);
+        if (v === undefined) return res.status(400).json({ error: `Ungültiges Datum für ${f}` });
         updates.push(`${f} = $${paramIdx}::date`);
         params.push(v);
         paramIdx++;
@@ -1759,7 +1750,7 @@ router.patch('/:postid/handwerkerrechnung', async (req, res) => {
         const raw = req.body[f];
         let val = null;
         if (raw !== null && raw !== undefined && raw !== '') {
-          const n = typeof raw === 'number' ? raw : parseFloat(String(raw).replace(',', '.'));
+          const n = leseEingabezahl(raw);
           if (!Number.isFinite(n)) {
             return res.status(400).json({ error: `Ungültiger Wert für ${f}` });
           }
@@ -1775,7 +1766,7 @@ router.patch('/:postid/handwerkerrechnung', async (req, res) => {
         const raw = req.body[f];
         let val = null;
         if (raw !== null && raw !== undefined && raw !== '') {
-          const n = typeof raw === 'number' ? raw : parseFloat(String(raw).replace(',', '.'));
+          const n = leseEingabezahl(raw);
           if (!Number.isInteger(n) || n < 1900 || n > 2100) {
             return res.status(400).json({ error: `Ungültiger Wert für ${f}` });
           }
@@ -1875,7 +1866,8 @@ router.patch('/:postid/arztrechnung', async (req, res) => {
     }
     for (const f of dateFields) {
       if (f in req.body) {
-        const v = normalizeText(req.body[f]);
+        const v = leseKalendertag(req.body[f]);
+        if (v === undefined) return res.status(400).json({ error: `Ungültiges Datum für ${f}` });
         updates.push(`${f} = $${paramIdx}::date`);
         params.push(v);
         paramIdx++;
@@ -1886,7 +1878,7 @@ router.patch('/:postid/arztrechnung', async (req, res) => {
         const raw = req.body[f];
         let val = null;
         if (raw !== null && raw !== undefined && raw !== '') {
-          const n = typeof raw === 'number' ? raw : parseFloat(String(raw).replace(',', '.'));
+          const n = leseEingabezahl(raw);
           if (!Number.isFinite(n)) {
             return res.status(400).json({ error: `Ungültiger Wert für ${f}` });
           }
@@ -1932,7 +1924,11 @@ router.patch('/:postid/arztrechnung', async (req, res) => {
     params.push(postid);
     // Ein geänderter Rechnungsbetrag verschiebt den offenen Rest; der
     // Zahlstatus wird in derselben Transaktion neu abgeleitet.
+    let patientwechsel = null;
     const result = await inTransaktion(async (client) => {
+      if ('behandelte_person' in req.body) {
+        patientwechsel = await wechselePatient(client, postid, normalizeText(req.body.behandelte_person));
+      }
       const r = await client.query(
         `UPDATE postbuch.arztrechnung SET ${updates.join(', ')} WHERE postid = $${paramIdx} RETURNING *`,
         params
@@ -1948,10 +1944,17 @@ router.patch('/:postid/arztrechnung', async (req, res) => {
 
     res.json(result.rows[0]);
     if ('behandelte_person' in req.body) zieheNachBehandelterPerson(postid);
+    if (patientwechsel) {
+      uiLog('UPDATE', 'arztrechnung_ap', postid,
+        `Patient ${patientwechsel.alt ?? '–'} → ${patientwechsel.neu ?? '–'}: PKV-Periode ${patientwechsel.pkv ?? '–'}, Beihilfe-Periode ${patientwechsel.beihilfe ?? '–'}`);
+    }
     uiLog('UPDATE', 'arztrechnung', postid,
       `fields: ${Object.keys(req.body).filter(k => [...textFields, ...dateFields, ...numericFields, 'einreichung_seite_von', 'einreichung_seite_bis'].includes(k)).join(', ')}`);
   } catch (err) {
     if (err instanceof ZahlungFehler) return res.status(err.status).json({ error: err.message });
+    if (err.code === 'ABRECHNUNG_SESSION_GESPERRT') {
+      return res.status(409).json({ error: err.message, code: err.code });
+    }
     console.error('PATCH /api/postbuch/:postid/arztrechnung error:', err);
     res.status(500).json({ error: 'Interner Serverfehler' });
   }
@@ -2631,7 +2634,8 @@ router.patch('/:postid/generischerechnung', async (req, res) => {
     }
     for (const f of dateFields) {
       if (f in req.body) {
-        const v = normalizeText(req.body[f]);
+        const v = leseKalendertag(req.body[f]);
+        if (v === undefined) return res.status(400).json({ error: `Ungültiges Datum für ${f}` });
         updates.push(`${f} = $${paramIdx}::date`);
         params.push(v);
         paramIdx++;
@@ -2642,7 +2646,7 @@ router.patch('/:postid/generischerechnung', async (req, res) => {
         const raw = req.body[f];
         let val = null;
         if (raw !== null && raw !== undefined && raw !== '') {
-          const n = typeof raw === 'number' ? raw : parseFloat(String(raw).replace(',', '.'));
+          const n = leseEingabezahl(raw);
           if (!Number.isFinite(n)) {
             return res.status(400).json({ error: `Ungültiger Wert für ${f}` });
           }

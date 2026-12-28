@@ -3,10 +3,11 @@ import webpush from 'web-push';
 import { randomBytes } from 'crypto';
 import { access, unlink } from 'fs/promises';
 import { constants } from 'fs';
+import { totalmem } from 'os';
 import { werkseinstellungFuerProvider } from './lib/llm/empfehlungs-standard.js';
 import { MODEL_CLASSES } from './lib/llm/model-classes.js';
 import { LOKAL_ID, LOKAL_MODELL } from './lib/llm/registry.js';
-import { EINGEBAUTES_EMBEDDING } from './lib/embedding-eingebaut.js';
+import { eingebauteVorgabe } from './lib/embedding-eingebaut.js';
 
 // Create a standalone client (don't use shared pool from db.js which has search_path issues)
 // Siehe db.js: Session-Zeitzone hart auf Europe/Berlin, unabhängig vom
@@ -33,6 +34,7 @@ const seeds = [
   { key: 'web_port',              env: process.env.WEB_PORT ? Number(process.env.WEB_PORT) : undefined },
   { key: 'llm_anthropic_key',     env: process.env.ANTHROPIC_API_KEY },
   { key: 'llm_openai_key',        env: process.env.OPENAI_API_KEY },
+  { key: 'llm_provider_key_mistral', env: process.env.MISTRAL_API_KEY },
   // Der Installer setzt beide Werte nur bei ausdrücklicher Zustimmung. Die
   // Stringwerte aus .env werden hier in echte JSON-Booleans umgewandelt.
   { key: 'llm_empfehlungen_abo',  env: process.env.LLM_EMPFEHLUNGEN_ABO === 'true' ? true : undefined },
@@ -281,11 +283,12 @@ try {
 // Das Embedding regeln die beiden Blöcke darunter: dessen Modell bestimmt die
 // Signatur des gesamten Vektorbestands und folgt nicht dem LLM-Schlüssel.
 //
-// Wer im Installer „lokale KI" wählt, hat WEDER Anthropic- NOCH OpenAI-Key —
+// Wer im Installer „lokale KI" wählt, hat keinen dieser Schlüssel –
 // dann wird bewusst nichts geschrieben: die App meldet ehrlich „kein Provider
 // erreichbar", statt garantiert unbrauchbare Modelle in die DB zu legen.
 const seedProvider = process.env.ANTHROPIC_API_KEY ? 'anthropic'
   : process.env.OPENAI_API_KEY ? 'openai'
+  : process.env.MISTRAL_API_KEY ? 'mistral'
   : null;
 const seedModell = seedProvider ? werkseinstellungFuerProvider(seedProvider) : null;
 // Bestehende Instanz (schon ein Modell gespeichert)? Dann bekommen die beiden
@@ -380,19 +383,21 @@ try {
 
 // ── Eingebauter Embedding-Dienst als Wahl neuer Instanzen ───────────────────
 // Eine Instanz ohne Dokumente und ohne gewähltes Modell bekommt den
-// eingebauten Dienst als ausdrücklich gespeicherte Wahl. Bestandsinstanzen
+// eingebauten Dienst als ausdrücklich gespeicherte Wahl, das Modell richtet
+// sich nach dem Arbeitsspeicher des Geräts. Bestandsinstanzen
 // erreicht dieser Block nicht: Ihr Stack hat den Dienst erst, wenn ein
 // aktueller Installer ihn angelegt hat. Sie wählen ihn wie jeden anderen
 // Dienst bewusst in Einstellungen → KI.
 try {
+  const vorgabe = eingebauteVorgabe(Math.floor(totalmem() / 1048576));
   const r = await client.query(`
     INSERT INTO _settings (key, value)
     SELECT 'llm_embedding', $1::jsonb
      WHERE NOT EXISTS (SELECT 1 FROM postbuch)
     ON CONFLICT (key) DO NOTHING`,
-    [JSON.stringify(EINGEBAUTES_EMBEDDING)],
+    [JSON.stringify(vorgabe)],
   );
-  if (r.rowCount > 0) console.log('[seed] Embedding: eingebauter Dienst gewählt', EINGEBAUTES_EMBEDDING.model);
+  if (r.rowCount > 0) console.log('[seed] Embedding: eingebauter Dienst gewählt', vorgabe.model);
 } catch (err) {
   console.error('[seed] Embedding-Wahl nicht gespeichert:', err.message);
 }

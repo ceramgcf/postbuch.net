@@ -798,14 +798,14 @@ export default function KameraScan({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[900] flex flex-col bg-black text-white"
+      className="fixed inset-0 z-[900] flex flex-col bg-black text-white seiten-safe"
       style={{ display: offen ? 'flex' : 'none' }}
       role="dialog"
       aria-modal="true"
       aria-label={nurFotos ? 'Fotos importieren' : 'Mit Kamera scannen'}
     >
       {/* Kopfzeile */}
-      <div className="flex items-center gap-2 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))]">
+      <div className="flex items-center gap-2 px-2 pb-2 pt-[max(0.5rem,env(safe-area-inset-top,0px))]">
         <button
           type="button"
           onClick={unteransicht ? unteransichtAbbrechen : versucheSchliessen}
@@ -1038,7 +1038,7 @@ export default function KameraScan({
 
       {/* Fußleiste */}
       {phase === 'kamera' && (
-        <div className="grid grid-cols-3 items-center px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2">
+        <div className="grid grid-cols-3 items-center px-4 pb-[max(1rem,env(safe-area-inset-bottom,0px))] pt-2">
           <div>
             {ersetzeIndex == null && (
               <button
@@ -1082,7 +1082,7 @@ export default function KameraScan({
       )}
 
       {phase === 'vorschau' && aktuelle && (
-        <div className="px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="px-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
           <div className="grid grid-cols-4 gap-1">
             <WerkzeugKnopf icon={Crop} label="Ecken" onClick={() => setPhase('ecken')} disabled={aktuelle.rechnet || !aktuelle.fotoBreite} />
             <WerkzeugKnopf icon={RotateCw} label="Drehen" onClick={drehen} disabled={aktuelle.rechnet} />

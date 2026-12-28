@@ -39,6 +39,18 @@ export function istNachzuholen(faellig, jetzt, letzterFehlschlag = 0) {
   return faellig.getTime() + KARENZ_MS <= jetzt.getTime();
 }
 
+/**
+ * Seit wann eine automatische Sicherung überfällig ist, oder null. Der fällige
+ * Termin rückt nur nach einem Erfolg vor; liegt er länger als die Frist
+ * zurück, sind auch die Wiederholungen seither gescheitert.
+ */
+export const UEBERFAELLIG_MS = 24 * 60 * 60 * 1000;
+
+export function ueberfaelligSeit(faellig, jetzt) {
+  if (!faellig || jetzt.getTime() - faellig.getTime() < UEBERFAELLIG_MS) return null;
+  return faellig;
+}
+
 /** Liest den gespeicherten Setting-Wert (JSON-String mit ISO-Zeit) als Date. */
 export function faelligkeitAusWert(wert) {
   if (typeof wert !== 'string') return null;

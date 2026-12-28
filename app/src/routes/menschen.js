@@ -22,15 +22,21 @@ import { getGesamteTaxonomie } from '../lib/taxonomie.js';
 import { GEMEINSAM_ORDNER } from '../service/storage-setup.js';
 import { raeumeAblageNachLoeschung, benennePersonenordnerUm } from '../service/ablage-sollort.js';
 import { entferne as entferneZweitenFaktor, menschenMitFaktor } from '../service/zweiter-faktor.js';
+import { namensFehler, normalisiereNamen } from '../lib/kurzname.js';
 import { normalisiereEmail } from '../service/zugang-extern.js';
 import { stosseAbgleichAn } from '../jobs/zugang-extern-abgleich.js';
 import { verlangeStepUp } from '../middleware/step-up.js';
 
 const router = Router();
-const NAME_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ROLLEN = new Set(['vollzugriff', 'lesezugriff']);
 const LESEBEREICHE = new Set(['alle', 'eigene']);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+router.param('id', (req, res, next, id) => {
+  if (!UUID_RE.test(id)) return res.status(400).json({ error: 'Ungültige ID.' });
+  next();
+});
 
 /**
  * E-Mail, mit der dieser Datensatz von außen hinein darf ('' = gar nicht).
@@ -71,8 +77,8 @@ async function pruefeKurznameAlsOrdner(executor, kurzname, eigeneId = null) {
     return 'Kurzname entspricht einem Lebensbereich und ist als Ordnername reserviert.';
   }
   const r = await executor(
-    'SELECT 1 FROM postbuch.mensch WHERE lower(kurzname) = $1 AND ($2::uuid IS NULL OR id <> $2)',
-    [klein, eigeneId],
+    'SELECT 1 FROM postbuch.mensch WHERE lower(kurzname) = lower($1) AND ($2::uuid IS NULL OR id <> $2)',
+    [kurzname, eigeneId],
   );
   if (r.rowCount) return 'Kurzname ist bereits vergeben (Groß-/Kleinschreibung wird nicht unterschieden).';
   return null;
@@ -92,15 +98,16 @@ function loeschFehler(res, err) {
 }
 
 function normalisiere(body, alt = null) {
-  const kurzname = String(body.kurzname ?? alt?.kurzname ?? '').trim();
+  const kurzname = normalisiereNamen(body.kurzname ?? alt?.kurzname);
   const anzeigename = String(body.anzeigename ?? alt?.anzeigename ?? '').trim();
-  if (!NAME_RE.test(kurzname)) throw new Error('Kurzname ist ungültig (1–64 Zeichen).');
+  const kurznameFehler = namensFehler(kurzname, 'Kurzname');
+  if (kurznameFehler) throw new Error(kurznameFehler);
   if (!anzeigename || anzeigename.length > 160) throw new Error('Anzeigename ist ungültig.');
   const farbe = body.farbe === undefined ? alt?.farbe ?? null : (body.farbe || null);
   if (farbe && !HEX_COLOR_RE.test(farbe)) throw new Error('Farbe muss #RRGGBB entsprechen.');
   const loginfaehig = body.loginfaehig ?? alt?.loginfaehig ?? false;
   const istTier = Boolean(body.ist_tier ?? alt?.ist_tier ?? false);
-  const anmeldename = String(body.anmeldename ?? alt?.anmeldename ?? kurzname).trim();
+  const anmeldename = normalisiereNamen(body.anmeldename ?? alt?.anmeldename ?? kurzname);
   const rolle = body.rolle ?? alt?.rolle ?? 'lesezugriff';
   const prozentsatz = (wert, feld) => {
     if (wert == null || wert === '') return null;
@@ -110,8 +117,10 @@ function normalisiere(body, alt = null) {
     }
     return zahl;
   };
-  if (loginfaehig && (!NAME_RE.test(anmeldename) || anmeldename.toLowerCase() === 'admin')) {
-    throw new Error('Anmeldename ist ungültig oder reserviert.');
+  if (loginfaehig) {
+    const anmeldenameFehler = namensFehler(anmeldename, 'Anmeldename');
+    if (anmeldenameFehler) throw new Error(anmeldenameFehler);
+    if (anmeldename.toLowerCase() === 'admin') throw new Error('Der Anmeldename „admin“ ist reserviert.');
   }
   if (loginfaehig && !ROLLEN.has(rolle)) throw new Error('Ungültige Rolle.');
   const lesebereichRoh = body.lesebereich ?? alt?.lesebereich ?? 'alle';

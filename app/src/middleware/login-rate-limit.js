@@ -20,6 +20,8 @@
  * Änderung an der Proxy-Kette (trust proxy 2 + Caddy-XFF).
  */
 
+import { normalisiereNamen } from '../lib/kurzname.js';
+
 const WINDOW_MS    = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 10;
 // Ab wann das Frontend "Noch X Versuche" anzeigt — im Normalbetrieb (1–2 Vertipper)
@@ -30,7 +32,7 @@ export const WARN_THRESHOLD = 3;
 const attempts = new Map();
 
 function keyOf(req) {
-  const user = String(req.loginAttemptIdentity ?? req.body?.username ?? '').trim().toLowerCase();
+  const user = normalisiereNamen(req.loginAttemptIdentity ?? req.body?.username).toLowerCase();
   // Über den Tunnel kommen alle Anfragen von derselben cloudflared-IP; dort
   // trägt die bei Cloudflare bestätigte E-Mail den Absender-Anteil.
   const absender = req.kanalExtern ? `extern:${req.externEmail ?? ''}` : req.ip;

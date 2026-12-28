@@ -12,6 +12,8 @@
  * bleibt das beim DuckDNS-Ablauf mit Bestätigung (Verweis statt Aktion).
  */
 
+import { LOKAL_MODELLE, modellZuSchluessel } from './llm/lokal-modelle.js';
+
 /**
  * RAM-Richtwerte in MiB: beobachteter Bedarf unter Last mit Reserve, keine
  * Grenze. Der Embedding-Dienst (mem_limit 1200 MiB) braucht mit Arctic rund
@@ -31,6 +33,8 @@ export const STACK_DIENSTE = [
     id: 'lokalki', label: 'Lokale KI', container: ['postbuch-llm'],
     art: 'optional', profil: 'lokalki', ramMiB: null,
     aktionen: ['an', 'aus', 'entfernen'],
+    // `lokalki:<wahl>` wählt das Modell und schaltet die lokale KI damit ein.
+    modelle: LOKAL_MODELLE.map((m) => m.wahl),
   },
   {
     id: 'scanner', label: 'Scan-Dienste', container: ['postbuch-scanner', 'postbuch-cleaner'],
@@ -45,7 +49,7 @@ export const STACK_DIENSTE = [
 
 /** Alle module-Werte, die der Stack auslösen kann. */
 export function stackModulWerte() {
-  return STACK_DIENSTE.flatMap((d) => (d.aktionen || []).map((a) => `${d.profil}:${a}`));
+  return STACK_DIENSTE.flatMap((d) => [...(d.aktionen || []), ...(d.modelle || [])].map((a) => `${d.profil}:${a}`));
 }
 
 const ZUSTAND_RANG = { running: 0, restarting: 1, paused: 2, created: 3, exited: 4, dead: 5 };
@@ -92,6 +96,7 @@ export function stackZusammenfuehren(stack, profile = {}) {
       eintrag.lokalki = {
         stufe: lk.stufe,
         modell: lk.modell,
+        modellAnzeige: modellZuSchluessel(lk.modell)?.anzeige ?? null,
         bedarf: lk.bedarf,
         vorhandenBytes: lk.vorhandenBytes,
         vollstaendig: lk.vollstaendig,

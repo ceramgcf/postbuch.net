@@ -19,6 +19,7 @@ import { uiLog } from '../log.js';
 import { loadDynamicSettings, getActiveBackendName } from '../config.js';
 import { ensureAblageOrdner, behandeltePersonSql } from './storage-setup.js';
 import { istBestaetigterDateiFehlt } from './storage-missing.js';
+import { mitDateiSperre } from './datei-sperre.js';
 
 function sha256Hex(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
@@ -45,6 +46,46 @@ export function trashName(label, postid, filename) {
   return `${prefix}${trimmed} ${suffix}.pdf`;
 }
 
+function fehler(statusCode, text) {
+  const err = new Error(text);
+  err.statusCode = statusCode;
+  return err;
+}
+
+/**
+ * Holt eine Datei aus dem Papierkorb an ihren Platz zurück, nachdem ein Tausch
+ * gescheitert ist. Bekommt sie dabei eine andere ID oder einen anderen Namen,
+ * wird die Zeile nachgeführt, sofern sie noch auf diese Datei zeigt.
+ */
+async function holeZurueck(storage, { postid, dbId, dateiId, parentId, filename }) {
+  try {
+    const moved = await storage.move(dateiId, parentId, filename);
+    const id = moved?.id || dateiId;
+    const name = moved?.name || filename;
+    if (id !== dbId || name !== filename) {
+      const legacy = legacyOnedriveWerte(storage.name, { id, name });
+      await db.query(
+        `UPDATE postbuch.postbuch
+            SET storage_id = $2, storage_filename = $3, link = COALESCE($4, link),
+                onedrive_id = $5, onedrive_filename = $6
+          WHERE postid = $1 AND storage_id = $7`,
+        [postid, id, name, moved?.webUrl || null, legacy.id, legacy.name, dbId]);
+    }
+    return true;
+  } catch (err) {
+    appLog('ERROR', 'document-replace',
+      `Datei von ${postid} liegt nach einem gescheiterten Austausch noch im Papierkorb der Ablage: ${err.message}`,
+      { entity: 'postbuch', entityId: postid });
+    return false;
+  }
+}
+
+/** Volltext- und Bildtext-Cache des Büroassistenten gehören zum bisherigen Inhalt. */
+async function verwirfTextCaches(postid) {
+  await db.query(`DELETE FROM postbuch.document_text_cache WHERE postid = $1`, [postid]).catch(() => {});
+  await db.query(`DELETE FROM postbuch.document_vision_cache WHERE postid = $1`, [postid]).catch(() => {});
+}
+
 /**
  * Ersetzt das PDF eines bestehenden Postbuch-Eintrags.
  *
@@ -58,7 +99,11 @@ export function trashName(label, postid, filename) {
  *   new: { onedriveId: string, sha256: string,      onedriveModified: string|null, link: string|null }
  * }>} bilateraler State für Undo/Redo
  */
-export async function replacePdf(postid, newPdfBuffer) {
+export function replacePdf(postid, newPdfBuffer) {
+  return mitDateiSperre(postid, () => tauschePdf(postid, newPdfBuffer));
+}
+
+async function tauschePdf(postid, newPdfBuffer) {
   const r = await db.query(
     `SELECT p.storage_id, p.storage_backend, p.storage_filename, p.sha256, p.storage_modified, p.link,
             p.lebensbereich, p.dokumentart, p.familienmitglied, p.briefdatum, p.richtung::text AS richtung,
@@ -122,7 +167,7 @@ export async function replacePdf(postid, newPdfBuffer) {
     throw new Error('Ablage: Parent-Ordner-ID nicht ermittelbar');
   }
 
-  const oldOnedriveId = fehltBereits ? null : row.storage_id;
+  let oldOnedriveId = fehltBereits ? null : row.storage_id;
   const oldSha256 = row.sha256 || null;
   const oldOnedriveModified = row.storage_modified
     ? new Date(row.storage_modified).toISOString()
@@ -134,28 +179,24 @@ export async function replacePdf(postid, newPdfBuffer) {
   // Alte Datei → Papierkorb (Original-File-ID bleibt erhalten, nur Parent + Name
   // ändern sich). Fehlt sie bereits bestätigt, gibt es nichts zu verschieben.
   if (!fehltBereits) {
-    await storage.moveToTrash(oldOnedriveId, trashName('Ersetzt', postid, filename));
+    const imPapierkorb = await storage.moveToTrash(oldOnedriveId, trashName('Ersetzt', postid, filename));
+    oldOnedriveId = imPapierkorb?.id || oldOnedriveId;
   }
+  const alteZurueck = () => (fehltBereits ? true : holeZurueck(storage, {
+    postid, dbId: row.storage_id, dateiId: oldOnedriveId, parentId, filename,
+  }));
 
   // Neue Datei mit identischem Namen in den Original-Parent hochladen
   let newFile;
   try {
     newFile = await uploadStorage.uploadNew(newPdfBuffer, filename, parentId);
   } catch (uploadErr) {
-    // Best-effort-Rollback: alte Datei zurückholen, damit der DB-Stand kongruent bleibt.
-    // War sie schon vorher fehlend, gibt es nichts zurückzuholen.
-    if (!fehltBereits) {
-      try {
-        await storage.move(oldOnedriveId, parentId, filename);
-      } catch (rollbackErr) {
-        appLog('ERROR', 'document-replace',
-          `Rollback nach Upload-Fehler fehlgeschlagen für ${postid}: ${rollbackErr.message}`,
-          { entity: 'postbuch', entityId: postid }
-        );
-      }
-    }
+    // Alte Datei zurückholen, damit Ablage und Datenbank zusammenpassen.
+    await alteZurueck();
     throw uploadErr;
   }
+
+  const neuerName = newFile.name || filename;
 
   // Änderungszeitpunkt des neuen Items abrufen (für DR-Fingerprint-Sync)
   let newOnedriveModified = null;
@@ -174,19 +215,33 @@ export async function replacePdf(postid, newPdfBuffer) {
   // Legacy-Spalten nur bei OneDrive füllen (siehe legacyOnedriveWerte).
   const legacyOd = legacyOnedriveWerte(uploadStorage.name, {
     id: newFile.id,
+    name: neuerName,
     modified: newOnedriveModified,
   });
 
-  await db.query(
-    `UPDATE postbuch.postbuch
-        SET storage_id = $1, onedrive_id = $6,
-            sha256 = $2,
-            storage_modified = $3::timestamptz, onedrive_modified = $7::timestamptz,
-            link = $4, storage_backend = $8
-      WHERE postid = $5`,
-    [newFile.id, newSha256, newOnedriveModified, newFile.webUrl || null, postid,
-     legacyOd.id, legacyOd.modified, uploadBackend]
-  );
+  try {
+    // Nur, wenn die Zeile noch auf die Datei zeigt, von der dieser Tausch ausging.
+    const u = await db.query(
+      `UPDATE postbuch.postbuch
+          SET storage_id = $1, onedrive_id = $6,
+              sha256 = $2,
+              storage_modified = $3::timestamptz, onedrive_modified = $7::timestamptz,
+              link = $4, storage_backend = $8,
+              storage_filename = $9, onedrive_filename = $10
+        WHERE postid = $5 AND storage_id IS NOT DISTINCT FROM $11`,
+      [newFile.id, newSha256, newOnedriveModified, newFile.webUrl || null, postid,
+       legacyOd.id, legacyOd.modified, uploadBackend, neuerName, legacyOd.name, row.storage_id]
+    );
+    if (u.rowCount === 0) throw fehler(409, 'Das Dokument wurde inzwischen geändert – die Datei wurde nicht ausgetauscht.');
+  } catch (dbErr) {
+    // Erst die neue Datei weg, dann ist der Name für die alte wieder frei.
+    await uploadStorage.moveToTrash(newFile.id, trashName('Verworfen', postid, neuerName)).catch((e) =>
+      appLog('ERROR', 'document-replace',
+        `Neue Datei nach gescheitertem Austausch nicht aufgeräumt (${postid}): ${e.message}`,
+        { entity: 'postbuch', entityId: postid }));
+    await alteZurueck();
+    throw dbErr;
+  }
 
   // PDF-Cache aktualisieren — wir haben den neuen Buffer ohnehin in der Hand
   await db.query(
@@ -205,10 +260,7 @@ export async function replacePdf(postid, newPdfBuffer) {
   // den Inhalt des jetzt ausgetauschten PDFs und würde sonst stillschweigend
   // Text/Antworten der ALTEN Datei ausliefern (kein eigener TTL, siehe
   // text-extractor.js).
-  await db.query(`DELETE FROM postbuch.document_text_cache WHERE postid = $1`, [postid])
-    .catch(() => {});
-  await db.query(`DELETE FROM postbuch.document_vision_cache WHERE postid = $1`, [postid])
-    .catch(() => {});
+  await verwirfTextCaches(postid);
 
   appLog('INFO', 'document-replace',
     `PDF ersetzt: ${postid} · ${filename} · ${(newPdfBuffer.length / 1024).toFixed(1)} KB`,
@@ -221,7 +273,7 @@ export async function replacePdf(postid, newPdfBuffer) {
   return {
     postid,
     parentId,
-    filename,
+    filename: neuerName,
     old: {
       onedriveId: oldOnedriveId,
       sha256: oldSha256,
@@ -250,7 +302,11 @@ export async function replacePdf(postid, newPdfBuffer) {
  * @param {string|null} [params.restoreSha256]
  * @param {string|null} [params.restoreOnedriveModified]
  */
-export async function restorePdf(postid, params) {
+export function restorePdf(postid, params) {
+  return mitDateiSperre(postid, () => stellePdfWiederHer(postid, params));
+}
+
+async function stellePdfWiederHer(postid, params) {
   const {
     activeOnedriveId,
     restoreOnedriveId,
@@ -284,35 +340,73 @@ export async function restorePdf(postid, params) {
 
   const storage = getAdapter(r.rows[0].storage_backend);
 
-  // Aktive Datei → Papierkorb (markiert als "Verworfen", File-ID bleibt erhalten)
-  await storage.moveToTrash(activeOnedriveId, trashName('Verworfen', postid, filename));
+  // Erst prüfen, ob es die frühere Fassung noch gibt (Papierkorb geleert?),
+  // bevor die aktuelle Datei angefasst wird.
+  try {
+    const meta = await storage.getMeta(restoreOnedriveId);
+    if (!meta || meta.isFolder) throw fehler(410, 'Die frühere Fassung ist in der Ablage nicht mehr vorhanden.');
+  } catch (err) {
+    if (istBestaetigterDateiFehlt(err)) {
+      throw fehler(410, 'Die frühere Fassung ist in der Ablage nicht mehr vorhanden, vermutlich wurde der Papierkorb geleert.');
+    }
+    throw err;
+  }
+
+  // Aktive Datei → Papierkorb (markiert als "Verworfen")
+  const verworfen = await storage.moveToTrash(activeOnedriveId, trashName('Verworfen', postid, filename));
+  const aktiveZurueck = () => holeZurueck(storage, {
+    postid, dbId: activeOnedriveId, dateiId: verworfen?.id || activeOnedriveId, parentId, filename,
+  });
 
   // Wiederherzustellende Datei zurück in den Original-Parent (gleichzeitig umbenennen)
-  const moved = await storage.move(restoreOnedriveId, parentId, filename);
+  let moved;
+  try {
+    moved = await storage.move(restoreOnedriveId, parentId, filename);
+  } catch (err) {
+    await aktiveZurueck();
+    throw err;
+  }
+  const neueId = moved?.id || restoreOnedriveId;
+  const neuerName = moved?.name || filename;
 
   // Legacy-Spalten nur bei OneDrive füllen (siehe legacyOnedriveWerte).
   const legacyOdRestore = legacyOnedriveWerte(storage.name, {
-    id: restoreOnedriveId,
+    id: neueId,
+    name: neuerName,
     modified: restoreOnedriveModified,
   });
 
-  await db.query(
-    `UPDATE postbuch.postbuch
-        SET storage_id = $1, onedrive_id = $6,
-            sha256 = $2,
-            storage_modified = $3::timestamptz, onedrive_modified = $7::timestamptz,
-            link = $4
-      WHERE postid = $5`,
-    [
-      restoreOnedriveId,
-      restoreSha256,
-      restoreOnedriveModified,
-      moved.webUrl || null,
-      postid,
-      legacyOdRestore.id,
-      legacyOdRestore.modified,
-    ]
-  );
+  try {
+    const u = await db.query(
+      `UPDATE postbuch.postbuch
+          SET storage_id = $1, onedrive_id = $6,
+              sha256 = $2,
+              storage_modified = $3::timestamptz, onedrive_modified = $7::timestamptz,
+              link = $4,
+              storage_filename = $8, onedrive_filename = $9
+        WHERE postid = $5 AND storage_id = $10`,
+      [
+        neueId,
+        restoreSha256,
+        restoreOnedriveModified,
+        moved?.webUrl || null,
+        postid,
+        legacyOdRestore.id,
+        legacyOdRestore.modified,
+        neuerName,
+        legacyOdRestore.name,
+        activeOnedriveId,
+      ]
+    );
+    if (u.rowCount === 0) throw fehler(409, 'Dokument-Zustand hat sich seitdem verändert – Restore nicht möglich');
+  } catch (dbErr) {
+    await storage.moveToTrash(neueId, trashName('Ersetzt', postid, filename)).catch((e) =>
+      appLog('ERROR', 'document-replace',
+        `Frühere Fassung nach gescheitertem Rückgängig nicht aufgeräumt (${postid}): ${e.message}`,
+        { entity: 'postbuch', entityId: postid }));
+    await aktiveZurueck();
+    throw dbErr;
+  }
 
   // PDF-Cache invalidieren — wird beim nächsten Anzeigen frisch aus der Ablage geladen
   await db.query(
@@ -323,16 +417,15 @@ export async function restorePdf(postid, params) {
   // Derselbe Grund wie in replacePdf: der Inhalt hat sich geändert (zurück auf
   // die vorherige Version), ein stehengebliebener Volltext/Vision-Cache wäre
   // für den Büroassistenten falsch.
-  await db.query(`DELETE FROM postbuch.document_text_cache WHERE postid = $1`, [postid])
-    .catch(() => {});
-  await db.query(`DELETE FROM postbuch.document_vision_cache WHERE postid = $1`, [postid])
-    .catch(() => {});
+  await verwirfTextCaches(postid);
 
   appLog('INFO', 'document-replace',
-    `PDF-Restore: ${postid} → Ablage-ID ${restoreOnedriveId.slice(0, 16)}…`,
+    `PDF-Restore: ${postid} → Ablage-ID ${neueId.slice(0, 16)}…`,
     { entity: 'postbuch', entityId: postid }
   );
   uiLog('REPLACE_PDF_RESTORE', 'postbuch', postid,
-    `${activeOnedriveId.slice(0, 12)}… → ${restoreOnedriveId.slice(0, 12)}…`
+    `${activeOnedriveId.slice(0, 12)}… → ${neueId.slice(0, 12)}…`
   );
+  // Ein Backend darf beim Verschieben neue IDs vergeben; der Gegenschritt braucht sie.
+  return { aktivId: neueId, verworfenId: verworfen?.id || activeOnedriveId };
 }

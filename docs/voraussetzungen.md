@@ -105,8 +105,8 @@ Die Dokumentverarbeitung nutzt **zwei** Fähigkeiten:
 Für die Embeddings bringt postbuch.net einen
 [eigenen Dienst](ki-provider.md#der-eingebaute-embedding-dienst) mit, der auf
 dem Server selbst rechnet. Mitbringen musst du nur einen Anbieter für das
-Sprachmodell, z. B. OpenAI, Anthropic, AWS Bedrock, einen OpenAI-kompatiblen
-Endpunkt oder ein lokal gehostetes Modell über Ollama oder LM Studio.
+Sprachmodell, z. B. Anthropic, OpenAI, Mistral AI (mit Rechenzentren in der EU),
+AWS Bedrock, einen OpenAI-kompatiblen Endpunkt oder ein lokal gehostetes Modell über Ollama oder LM Studio.
 
 Ganz ohne Cloud geht es mit der [eingebauten lokalen KI](ki-provider.md#eingebaute-lokale-ki).
 Sie braucht einen PC mit **NVIDIA-Grafikkarte, am besten mit 12 GB
@@ -115,8 +115,9 @@ Arbeitsspeicher**, mit Karte weniger (ab 10 GB Grafikspeicher 8 GB). Sonst
 lässt sich die lokale KI nicht einrichten, und der Installer bietet die
 Betriebsart „Komplett lokal“ gar nicht erst an. Unter 8 GB Grafikspeicher
 läuft sie extrem langsam, ohne NVIDIA-Karte nur auf dem Prozessor und dann
-oft 10 Minuten und mehr je Dokument. Für das Modell müssen rund
-9 GB Platz frei sein und danach noch 5 GB übrig bleiben. Unter Windows zählt
+oft 10 Minuten und mehr je Dokument. Für das Modell müssen je nach
+[Wahl](ki-provider.md#welches-lokale-modell) rund 9 oder 12,4 GB Platz frei sein
+und danach noch 5 GB übrig bleiben. Unter Windows zählt
 nur der Arbeitsspeicher, den WSL bekommt, standardmäßig die Hälfte; mehr lässt
 sich einstellen. Im Leerlauf entlädt sich das Modell nach 5 Minuten und gibt
 seinen Speicher frei. Wie viel es während der Arbeit belegt, steht unter

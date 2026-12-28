@@ -14,8 +14,9 @@
  *     „Anwendung startet neu …" – und selbst das ist kein Fehler. Erst nach
  *     `KEIN_NEUSTART_MS` ohne Antwort meldet `langeUnerreichbar`, dass die
  *     neue Version vermutlich nicht startet.
- *   • Der Timeout ist großzügig: ein vite-Build im Safe-Mode auf einem RPi kann
- *     25+ Minuten dauern.
+ *   • Für den Lauf selbst gibt es kein Zeitlimit: Ein vite-Build im Safe-Mode auf
+ *     einem RPi kann 25+ Minuten dauern, ein Download über eine langsame Leitung
+ *     Stunden.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -25,8 +26,6 @@ const POLL_MS = 4000;
 const UNERREICHBAR_SCHWELLE = 3;
 /** Ab hier gilt eine nicht abgeholte Anforderung als „liegen geblieben". */
 export const NICHT_ABGEHOLT_MS = 3 * 60 * 1000;
-/** Nach dieser Zeit ohne Endstatus gibt das UI auf und verweist aufs Log. */
-export const LAUF_TIMEOUT_MS = 60 * 60 * 1000;
 /**
  * So lange darf die Anwendung nach dem Containerwechsel schweigen, bevor der
  * Dialog den Rückweg zeigt. Der Build läuft vorher bei laufender Anwendung,

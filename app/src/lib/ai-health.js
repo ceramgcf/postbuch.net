@@ -14,7 +14,7 @@
 
 import { loadDynamicSettings } from '../config.js';
 import { subscriptionFeatureUnlocked } from './claude-subscription.js';
-import { listProviders, getProvider, modelsUrl, kannDokumentSehen, modellAnzeigename } from './llm/registry.js';
+import { listProviders, getProvider, modelsUrl, kannDokumentSehen, modellAnzeigename, brauchtSchluessel } from './llm/registry.js';
 import { MODEL_CLASSES, aktiveModellklassen, modellwahl } from './llm/model-classes.js';
 import { gleichesModell } from './llm/modell-id.js';
 import { guardedFetchJson, clientSafeError, TIMEOUT_PROBE_MS } from './net-guard.js';
@@ -29,6 +29,26 @@ const cache = new Map();
 // lokale "nomic-embed-text"/"mxbai-embed-large"/"Qwen3-Embedding"). Exoten wie
 // "bge-m3" treffen das nicht — dafür hat EmbeddingCard.jsx ein Freitextfeld.
 const EMBED_RE = /embed/i;
+
+/**
+ * Mistrals Modell-Liste auf brauchbare Sprachmodelle eingrenzen. Grundlage ist
+ * das Feld `capabilities` der Antwort; fehlt es (ein Vermittler dazwischen),
+ * bleibt der Eintrag stehen. Aliasse bleiben alle wählbar, damit ein
+ * gespeicherter Name nie als „nicht verfügbar“ gilt. `created` ist bei Mistral
+ * der Abrufzeitpunkt und taugt nicht zum Sortieren; stattdessen stehen die
+ * Mistral-Modelle vorn, der Rest folgt alphabetisch.
+ */
+export function mistralChatModelle(roh, liste) {
+  const kann = new Map((roh || []).map((m) => [m.id, m.capabilities]));
+  const rang = (m) => (m.id.startsWith('mistral-') ? 0 : 1);
+  return liste.flatMap((m) => {
+    const c = kann.get(m.id);
+    if (!c) return [m];
+    if (c.completion_chat !== true || c.audio === true) return [];
+    return [c.vision === true ? m : { ...m, name: `${m.name} (nur Text)` }];
+  }).map((m) => ({ ...m, created: 0 }))
+    .sort((a, b) => rang(a) - rang(b) || a.id.localeCompare(b.id));
+}
 
 export function invalidateAiHealthCache(providerId = null) {
   if (providerId) cache.delete(providerId);
@@ -117,8 +137,8 @@ async function modelleVon(settings, providerId, fresh) {
         embeddingModels = models.filter((m) => EMBED_RE.test(m.id));
       }
     } else {
-      // openai-compatible: lokale Ziele brauchen keinen Key, der echte OpenAI schon.
-      if (prov.apiKey || prov.id !== 'openai') {
+      // openai-compatible: lokale Ziele brauchen keinen Key, OpenAI und Mistral schon.
+      if (prov.apiKey || !brauchtSchluessel(prov)) {
         const d = await guardedFetchJson(modelsUrl(prov), {
           headers: prov.apiKey ? { Authorization: `Bearer ${prov.apiKey}` } : {},
         }, { allowPrivate: prov.allowPrivate === true, timeoutMs: TIMEOUT_PROBE_MS });
@@ -147,6 +167,11 @@ async function modelleVon(settings, providerId, fresh) {
           .sort((a, b) => (b.created || 0) - (a.created || 0))
           .map(({ id, name }) => ({ id, name }));
 
+        // Mistral nennt zu jedem Modell, was es kann: OCR-, Sprach- und
+        // Moderationsmodelle taugen für keine Aufgabe, reine Textmodelle
+        // bekommen einen Hinweis (die Seiten gehen hier als Bild ans Modell).
+        if (prov.dialekt === 'mistral') liste = mistralChatModelle(d.data, liste);
+
         // Nur beim echten OpenAI lohnt das Aussieben — dort stehen hunderte
         // Nicht-Chat-Modelle in der Liste. Lokale Endpunkte listen ohnehin wenige.
         if (prov.id === 'openai') {
@@ -173,12 +198,13 @@ async function modelleVon(settings, providerId, fresh) {
     // startet gerade. Beides sind keine Fehler der Gegenstelle.
     const msg = e.message || '';
     const dienst = prov?.nurEmbedding ? 'Der eingebaute Embedding-Dienst' : 'Die lokale KI';
+    const wo = prov?.nurEmbedding ? 'Einstellungen → Stack' : 'Einstellungen → KI → Lokale KI';
     if (prov?.fest && /^HTTP 503\b/.test(msg)) {
       error = `${prov.nurEmbedding ? 'Der eingebaute Embedding-Dienst lädt gerade sein' : 'Die lokale KI lädt gerade ihr'} Modell. `
-        + 'Den Fortschritt zeigt Einstellungen → Stack; danach den Test wiederholen.';
+        + `Den Fortschritt zeigt ${wo}; danach den Test wiederholen.`;
     } else if (prov?.fest && /DNS-Auflösung|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|^Verbindung zu .* fehlgeschlagen/.test(msg)) {
-      error = `${dienst} läuft noch nicht. Ist der Dienst unter Einstellungen → Stack eingeschaltet, `
-        + 'startet er womöglich gerade; den Fortschritt zeigt derselbe Reiter.';
+      error = `${dienst} läuft noch nicht. Ist der Dienst unter ${wo} eingeschaltet, `
+        + 'startet er womöglich gerade; den Fortschritt siehst du an derselben Stelle.';
     } else {
       error = clientSafeError(e);
     }
@@ -226,7 +252,7 @@ export async function buildAiHealth({ fresh = false } = {}) {
     // Provider werden überhaupt angefasst.
     const konfiguriert = prov.typ === 'subscription'
       ? (subscriptionFeatureUnlocked() && !!prov.apiKey)
-      : (!!prov.apiKey || (prov.typ === 'openai-compatible' && prov.id !== 'openai' && !!prov.baseUrl));
+      : (!!prov.apiKey || (!brauchtSchluessel(prov) && !!prov.baseUrl));
     const benutzt = benutzteProviderIds.has(e.id);
     // Der eingebaute Embedding-Dienst läuft nur, wo er gewählt ist (eigenes
     // Compose-Profil). Ungewählt ist ein fehlschlagender Abruf kein Defekt;

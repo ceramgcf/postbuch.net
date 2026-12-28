@@ -4,7 +4,8 @@
  *
  * Ablauf (jeder Schritt idempotent, Zwischenstand in `tunnel_zustand`, ein
  * Abbruch lässt sich mit „Weiter“ fortsetzen):
- *   1. pruefen     Token aktiv, Zone gefunden, Konto, Zero-Trust-Team
+ *   1. pruefen     Token aktiv, Zone gefunden, Konto, Name noch frei,
+ *                  Zero-Trust-Team
  *   2. anmeldung   Einmal-PIN als Anmeldemethode
  *   3. zugriff     Allow-Regel (nur freigegebene E-Mails) + Access-Anwendung
  *                  → aud. Kommt VOR Tunnel und DNS: der Hostname ist nie
@@ -175,6 +176,9 @@ async function schrittPruefen(cf, zustand) {
   }
   const accountId = zone.account?.id;
   if (!accountId) throw new EinrichtungsFehler('Konto der Domain nicht ermittelbar.', 400, { schritt: 'Zone suchen' });
+  // Vor der Access-Anwendung prüfen: Sonst läge bei einem schon benutzten Namen
+  // kurz eine Anmeldung vor der bestehenden Webseite.
+  await eigenerDnsEintrag(cf, zustand, zone.id);
   const org = await cf.organisation(accountId);
   const team = String(org?.auth_domain || '').toLowerCase();
   if (!istGueltigeTeamDomain(team)) {
@@ -220,14 +224,24 @@ async function schrittTunnel(cf, zustand) {
   return aktualisiereZustand({ schritt: 'dns' });
 }
 
-async function schrittDns(cf, zustand) {
-  const ziel = `${zustand.tunnelId}.cfargotunnel.com`;
-  const vorhanden = await cf.dnsEintraege(zustand.zoneId, zustand.hostname);
-  const eigener = vorhanden.find((r) => r.type === 'CNAME' && String(r.content).toLowerCase() === ziel);
-  if (eigener) return aktualisiereZustand({ schritt: 'start', dnsId: eigener.id });
+/**
+ * Liefert den eigenen CNAME unter dem gewünschten Namen oder null, wenn der
+ * Name frei ist. Ein fremder Eintrag bricht ab und wird nie überschrieben.
+ */
+export async function eigenerDnsEintrag(cf, zustand, zoneId = zustand.zoneId) {
+  const vorhanden = await cf.dnsEintraege(zoneId, zustand.hostname);
+  const ziel = zustand.tunnelId ? `${zustand.tunnelId}.cfargotunnel.com` : null;
+  const eigener = ziel && vorhanden.find((r) => r.type === 'CNAME' && String(r.content).toLowerCase() === ziel);
+  if (eigener) return eigener;
   if (vorhanden.length) {
     throw new EinrichtungsFehler(`Unter ${zustand.hostname} gibt es schon einen DNS-Eintrag. postbuch.net überschreibt ihn nicht. Bitte einen anderen Namen wählen oder den Eintrag bei Cloudflare selbst entfernen.`, 409, { schritt: 'DNS-Eintrag anlegen' });
   }
+  return null;
+}
+
+async function schrittDns(cf, zustand) {
+  const eigener = await eigenerDnsEintrag(cf, zustand);
+  if (eigener) return aktualisiereZustand({ schritt: 'start', dnsId: eigener.id });
   const r = await cf.cnameAnlegen(zustand.zoneId, zustand.hostname, zustand.tunnelId);
   return aktualisiereZustand({ schritt: 'start', dnsId: r.id });
 }

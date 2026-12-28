@@ -50,7 +50,9 @@ Befunde) und Handwerkerrechnung (Lohnanteil für die Steuererklärung). Alle
 Zugang zur Oberfläche. Ihm können Dokumente zugeordnet werden, wenn er z. B. als
 Absender, Empfänger oder behandelte Person genannt wird. Nicht jeder Mensch
 braucht ein Login, und ein Login ist nichts anderes als ein Mensch mit
-Anmeldenamen.
+Anmeldenamen. Kurz- und Anmeldename dürfen Buchstaben (auch Umlaute, ß und
+Akzente), Ziffern, Punkt, Binde- und Unterstrich enthalten, aber keine
+Leerzeichen, und höchstens 64 Zeichen lang sein.
 
 **Verbleib** Wo das **Papier** liegt, nachdem es gescannt wurde: „Ordner
 Versicherungen", „Dokumentenmappe", „vernichtet". Rein digital geführte

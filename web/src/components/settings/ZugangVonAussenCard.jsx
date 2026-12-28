@@ -232,7 +232,11 @@ export default function ZugangVonAussenCard() {
     queryFn: api.zugangExtern.status,
     refetchInterval: (q) => (q.state.data?.schritt === 'warten' ? 5000 : false),
   });
-  const neuLaden = () => qc.invalidateQueries({ queryKey: QUERY_KEY });
+  const neuLaden = () => {
+    // Der Cloudfrei-Check führt den Tunnel als eigene Zeile.
+    qc.invalidateQueries({ queryKey: ['cloudfrei-check'] });
+    return qc.invalidateQueries({ queryKey: QUERY_KEY });
+  };
   const s = status.data;
 
   // Während auf die Verbindung gewartet wird, fragt die App selbst bei Cloudflare nach.
@@ -263,7 +267,7 @@ export default function ZugangVonAussenCard() {
   let beschreibung;
   if (eingerichtet && s.aktiv) beschreibung = <>Eingeschaltet. Von unterwegs und zu Hause erreichbar unter <a className="text-primary" href={adresse}>{s.hostname}</a>.</>;
   else if (eingerichtet) beschreibung = <>Eingerichtet, aber ausgeschaltet. Von außen kommt niemand hinein.</>;
-  else if (wartet) beschreibung = <>Der Tunnel startet. Sobald Cloudflare die Verbindung meldet, ist {s.hostname} erreichbar.</>;
+  else if (wartet) beschreibung = <>Bei Cloudflare ist alles angelegt. Sobald der Tunnel verbunden ist, ist {s.hostname} erreichbar.</>;
   else if (imAufbau) beschreibung = <>Die Einrichtung ist angehalten und lässt sich fortsetzen.</>;
   else if (imAbbau) beschreibung = <>Das Entfernen ist nicht abgeschlossen. Von außen kommt niemand hinein.</>;
   else beschreibung = <>Optional: postbuch.net von unterwegs ohne VPN erreichen, mit Einmal-Code per E-Mail.</>;
@@ -331,9 +335,22 @@ export default function ZugangVonAussenCard() {
         )}
 
         {wartet && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Spinner className="h-4 w-4" />
-            Warte auf die Verbindung{s.selbsttest?.status ? ` (Cloudflare meldet: ${s.selbsttest.status})` : ''} …
+          <div className="flex items-start gap-2 text-sm">
+            <Spinner className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="min-w-0 space-y-1" role="status">
+              <p>
+                {s.startWartet
+                  ? 'Der Tunnel startet, sobald der Rechner mit einem anderen Auftrag fertig ist …'
+                  : 'Der Tunnel wird gestartet und verbunden …'}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {s.startWartet
+                  ? 'Lädt gerade noch die lokale KI, kann das je nach Internetleitung länger dauern.'
+                  : 'Das dauert meist ein bis drei Minuten.'}
+                {' '}Du kannst inzwischen weitermachen oder diese Seite verlassen: Die Einrichtung läuft im
+                Hintergrund weiter, nur der Rechner muss eingeschaltet bleiben.
+              </p>
+            </div>
           </div>
         )}
 

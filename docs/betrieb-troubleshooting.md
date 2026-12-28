@@ -83,6 +83,10 @@ Festplatte noch frei ist.
   bleiben, Einschalten geht danach ohne Download. Entfernen löscht zusätzlich
   das Image und bei der lokalen KI sowie beim Embedding-Dienst die
   heruntergeladenen Modelldateien; Einschalten richtet den Dienst dann neu ein.
+  Welches Modell läuft, wählst du unter **Einstellungen → KI**, in den Karten
+  [Lokale KI](ki-provider.md#lokales-modell-wechseln) und
+  [Embeddings](ki-provider.md#modelle-des-eingebauten-dienstes); die Zeilen im
+  Stack verlinken dorthin.
 - **HTTPS (Caddy mit DuckDNS)** wird hier nur angezeigt. Ein- und ausgeschaltet
   wird es unter **Allgemein → Erreichbarkeit**, weil Abschalten den Zugang von
   außen kappen kann.
@@ -92,7 +96,10 @@ Festplatte noch frei ist.
 
 Ein Auftrag wird innerhalb einer Minute abgeholt. Solange er läuft, zeigt die
 Karte seinen Fortschritt, beim Modell-Download mit Balken, und alle Schalter
-sind gesperrt. Die Seite darf dabei geschlossen werden.
+sind gesperrt. Die Seite darf dabei geschlossen werden. Geht der Rechner mitten
+in einem Auftrag aus, meldet die Karte danach die Unterbrechung; der
+Modell-Download der lokalen KI geht von selbst weiter, alles andere startest du
+erneut.
 
 Ohne Update-Agent zeigt der Reiter nur die Dienste, schalten lässt sich dort
 nichts. Dann gilt die Liste `COMPOSE_PROFILES` in der `.env` (etwa
@@ -148,6 +155,10 @@ Drei Zustände:
 
   Bei einer Vorabversion enthält der Befehl zusätzlich
   `--zielversion=<x.y.z>`, damit genau diese Version geladen wird.
+- **Der Update-Agent meldet sich nicht** – er ist eingerichtet, hat sich aber
+  länger als zehn Minuten nicht gemeldet. Die Karte nennt den letzten Zeitpunkt
+  und denselben Befehl. In den ersten Minuten nach dem Einschalten des Rechners
+  erscheint die Meldung nicht, der Agent läuft dann erst an.
 
 Darüber steht immer eine Zeile zur **Release-Signatur**. Sie sagt, ob diese
 Instanz Signaturen prüfen kann und ob die letzte geprüfte gültig war. Sobald
@@ -454,6 +465,16 @@ Erst in ![Logs-Symbol](icons/scroll-text.svg) Logs → Token-Kosten sehen, ob de
 Kam nichts an, liegt es an Adresse, Schlüssel oder daran, dass ein lokal
 laufendes Modell nicht erreichbar ist. Kam etwas an und das Ergebnis war
 schlecht, ist es eine Modellfrage – siehe [KI-Anbieter](ki-provider.md).
+
+**Ein Scan kommt nicht an.**
+Scans, die sich nicht verarbeiten lassen, liegen auf dem Host unter
+`data/scans_pending/fehler` im Installationsordner und werden dort nie
+automatisch gelöscht. Das passiert nach drei gescheiterten Texterkennungen oder
+wenn die App die Datei ablehnt, etwa weil sie größer als 50 MB ist. Lässt sich
+aus einer mehrseitigen Flachbett-Session kein PDF bauen, liegen dort die
+einzelnen Seiten. Den Grund nennt `docker compose logs cleaner` bzw.
+`docker compose logs scanner`. Für einen neuen Versuch verschiebst du die PDF
+zurück nach `data/scans_pending`.
 
 **Der Scanner löst nichts aus.**
 Der Scanner-Container läuft nur mit dem Profil `scanner`. `docker compose ps`

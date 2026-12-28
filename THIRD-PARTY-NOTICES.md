@@ -57,7 +57,8 @@ to you for that component.
 ## npm dependencies (app and web images)
 
 The `app` and `web` images bundle npm packages installed at build time. All
-direct dependencies are under permissive licenses (MIT, ISC, BSD, Apache-2.0),
+direct dependencies are under permissive licenses (MIT, ISC, BSD, Apache-2.0,
+OFL-1.1 for the Inter typeface),
 including Express, pg, @azure/msal-node, @anthropic-ai/sdk,
 @modelcontextprotocol/sdk, pdf-lib, pdfkit, ExcelJS, React, react-router,
 TanStack Query, Tailwind CSS, lucide-react and @mmote/niimbluelib. In the
@@ -80,7 +81,7 @@ device. Its license text is part of `/lizenzen/npm-pakete.txt`.
 Die [Lizenzhinweise zur lokalen KI](embedding/lizenzen/NOTICE.md) enthalten
 die Herkunft und Lizenz der konkret verwendeten Dateien für Snowflake Arctic
 Embed M v2.0, den XLM-RoBERTa-Tokenizer, Voyage 4 Nano, EmbeddingGemma 2,
-Gemma 4 12B, llama.cpp, das NVIDIA Container Toolkit und CUDA. Die Hinweise
+Gemma 4 12B, Muse Glimmer 1.5, llama.cpp, das NVIDIA Container Toolkit und CUDA. Die Hinweise
 und Lizenztexte liegen auch in den lokalen Diensten unter
 `/usr/share/doc/postbuch.net/`.
 
@@ -88,7 +89,7 @@ Das Release-Archiv enthält die Build- und Installationsdateien sowie die
 vorberechneten Hilfevektoren aus der eigenen Dokumentation. Auf der
 Zielinstallation lädt der Embedding-Build Snowflake und den Tokenizer.
 Voyage 4 Nano und EmbeddingGemma 2 kommen bei Auswahl direkt von Hugging
-Face. Der Host-Agent lädt Gemma 4 12B und seine Zusatzdateien bei Aktivierung
+Face. Der Host-Agent lädt Gemma 4 12B oder Muse Glimmer 1.5 samt Zusatzdateien bei Aktivierung
 der lokalen KI ebenfalls direkt von Hugging Face. Alle Modell-Downloads sind
 auf Revision und SHA-256 festgelegt.
 
@@ -100,7 +101,7 @@ Exception), OpenSSL (Apache 2.0), zlib (zlib-Lizenz) und Zstandard
 passenden Ubuntu-Quellpaketversionen stehen im Image unter
 `/usr/share/doc/postbuch.net/ubuntu/`.
 
-Das CPU- bzw. GPU-Image für Gemma 4 kommt direkt aus der llama.cpp-Registry.
+Das CPU- bzw. GPU-Image für die lokale KI kommt direkt aus der llama.cpp-Registry.
 Das GPU-Image enthält NVIDIA CUDA 12.8.1. Der Installer holt vor der ersten
 Aktivierung die Zustimmung zur NVIDIA-Containerlizenz und CUDA-EULA ein.
 Bei Bedarf installiert er das Apache-2.0-lizenzierte NVIDIA Container
@@ -121,6 +122,13 @@ seiner Komponenten. Debian führt die Lizenz- und Copyright-Hinweise pro Paket.
 [WSL-Installation](https://learn.microsoft.com/windows/wsl/install) ·
 [Debian-Lizenzinformationen](https://www.debian.org/legal/licenses/).
 
+## Inter typeface (web interface)
+
+The web interface uses the Inter typeface by The Inter Project Authors
+(https://github.com/rsms/inter), bundled unmodified from the npm package
+@fontsource-variable/inter. It is licensed under the SIL Open Font License 1.1.
+The license text ships with the `web` image in `/lizenzen/npm-pakete.txt`.
+
 ## Lucide icons in the documentation
 
 The icons under `docs/icons/` are copies from Lucide (https://lucide.dev),
@@ -131,6 +139,7 @@ MIT License. The license text lies next to them in [docs/icons/LICENSE.txt](docs
 ## Trademarks
 
 Microsoft, Azure, OneDrive, Discord, DuckDNS, Cloudflare, Niimbot,
-Snowflake, Voyage AI, MongoDB, Google and Gemma are
+Snowflake, Voyage AI, MongoDB, Google, Gemma, Meta, Muse, Mistral AI, NVIDIA
+and CUDA are
 trademarks of their respective owners. They are referenced in this project
 solely to describe interoperability; no affiliation or endorsement is implied.

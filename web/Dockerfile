@@ -24,6 +24,9 @@ RUN V=$(node -p "require('./node_modules/@techstark/opencv-js/package.json').ver
  && mkdir -p public/opencv \
  && cp node_modules/@techstark/opencv-js/dist/opencv.js "public/opencv/opencv-$V.js" \
  && gzip -9k "public/opencv/opencv-$V.js"
+# Schrift für die statische Seite logo-export.html, die nicht durch vite läuft.
+RUN mkdir -p public/fonts \
+ && cp node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2 public/fonts/
 # Lizenztexte aller ausgelieferten npm-Pakete; das Runtime-Image enthält
 # kein node_modules mehr.
 RUN node scripts/drittanbieter-lizenzen.mjs public/lizenzen/npm-pakete.txt

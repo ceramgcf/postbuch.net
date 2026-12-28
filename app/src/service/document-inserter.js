@@ -26,6 +26,21 @@ export function laeuftErstattungsbescheid(postid) {
 
 // ── Arztrechnung + Einzelpositionen ──────────────────────────────────────────
 
+/**
+ * Einreichungsbereich aus dem Rechnungsblock der KI, so wie er gespeichert wird.
+ * @returns {{von: number|null, bis: number|null, unplausibel?: string}}
+ */
+export function leseEinreichungsseiten(ar) {
+  const nVon = toNumeric(ar?.einreichungSeiteVon);
+  const nBis = toNumeric(ar?.einreichungSeiteBis);
+  let von = Number.isInteger(nVon) ? nVon : null;
+  let bis = Number.isInteger(nBis) ? nBis : null;
+  if (von != null && bis == null) bis = von;
+  if (bis != null && von == null) von = bis;
+  if (von != null && (von < 1 || bis < von)) return { von: null, bis: null, unplausibel: `${von}-${bis}` };
+  return { von, bis };
+}
+
 async function insertArztrechnung(postid, data, client) {
   const ar = data.arztrechnung || {};
   const pb = data.postbuch || {};
@@ -35,18 +50,11 @@ async function insertArztrechnung(postid, data, client) {
   // Kombination der beiden Felder plausibilisieren. Eine einzelne gesetzte
   // Seite gilt als Einzelseite (von=bis); eine unplausible Kombination
   // (bis < von) wird sicherheitshalber verworfen statt geraten.
-  const nVon = toNumeric(ar.einreichungSeiteVon);
-  const nBis = toNumeric(ar.einreichungSeiteBis);
-  let einreichungVon = Number.isInteger(nVon) ? nVon : null;
-  let einreichungBis = Number.isInteger(nBis) ? nBis : null;
-  if (einreichungVon != null && einreichungBis == null) einreichungBis = einreichungVon;
-  if (einreichungBis != null && einreichungVon == null) einreichungVon = einreichungBis;
-  if (einreichungVon != null && einreichungBis != null && (einreichungVon < 1 || einreichungBis < einreichungVon)) {
+  const seiten = leseEinreichungsseiten(ar);
+  if (seiten.unplausibel) {
     appLog('WARN', 'document-inserter',
-      `Einreichungsseiten ${einreichungVon}-${einreichungBis} für ${postid} unplausibel, verwerfe (ganzes Dokument bleibt Fallback).`,
+      `Einreichungsseiten ${seiten.unplausibel} für ${postid} unplausibel, verwerfe (ganzes Dokument bleibt Fallback).`,
       { entity: 'postbuch', entityId: postid });
-    einreichungVon = null;
-    einreichungBis = null;
   }
 
   await client.query(
@@ -70,8 +78,8 @@ async function insertArztrechnung(postid, data, client) {
       toStr(ar.iban),
       toStr(ar.verwendungszweck),
       toStr(ar.kontoinhaber),
-      einreichungVon,
-      einreichungBis,
+      seiten.von,
+      seiten.bis,
     ]
   );
 

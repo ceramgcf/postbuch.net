@@ -56,6 +56,12 @@ die zugehörige Datei daneben. Beim Export aus einer Akte trägt das Deckblatt
 zusätzlich Betreff, Beschreibung, Schlagwörter und Notiz der Akte und heißt
 `Übersicht.pdf`.
 
+Lässt sich eine Datei nicht aus der Ablage laden, entsteht der Export trotzdem:
+Das Deckblatt nennt die fehlenden Dokumente mit Nummer und PostID, ihre Zeilen
+sind nicht verlinkt. Läuft der Export als Hintergrundjob, weist auch
+postbuch.net am Ende darauf hin. Lässt sich keine einzige Datei laden, meldet
+der Export einen Fehler.
+
 Die Dateien im ZIP sind durchnummeriert und tragen PostID und Betreff im Namen,
 sodass die Reihenfolge auch im Dateimanager erhalten bleibt.
 

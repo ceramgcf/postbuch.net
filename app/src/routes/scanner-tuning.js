@@ -5,22 +5,13 @@ import path from 'node:path';
 import db from '../db.js';
 import { loadDynamicSettings } from '../config.js';
 import { quelleAusCapabilities } from '../lib/scanner-capabilities.js';
+import { CLEANER_PARAMETER as PARAMS } from '../lib/settings-pruefung.js';
 import { scannerFetch, scannerFehlertext } from '../lib/scanner-dienst.js';
 
 const router = Router();
 const ROOT = '/data/scanner_test';
 const CLEANER_URL = process.env.CLEANER_URL || 'http://cleaner:8090';
 const SLOTS = [1, 2, 3];
-
-const PARAMS = {
-  blankMeanMin: { setting: 'cleaner_blank_mean_min', fallback: 240, min: 0, max: 255, integer: true },
-  blankStddevMax: { setting: 'cleaner_blank_stddev_max', fallback: 12, min: 0, max: 255 },
-  blankContentThreshold: { setting: 'cleaner_blank_content_threshold', fallback: 200, min: 0, max: 255, integer: true },
-  blankMaskMaxContentPx: { setting: 'cleaner_blank_mask_max_content_px', fallback: 200, min: 0, max: 1000000, integer: true },
-  contentThreshold: { setting: 'cleaner_content_threshold', fallback: 200, min: 0, max: 255, integer: true },
-  contentDenoiseMinPx: { setting: 'cleaner_content_denoise_min_px', fallback: 10, min: 0, max: 20, integer: true },
-  detectDpi: { setting: 'cleaner_detect_dpi', fallback: 75, min: 50, max: 300, integer: true },
-};
 
 function slotPath(slot) {
   return path.join(ROOT, `slot-${slot}.pdf`);

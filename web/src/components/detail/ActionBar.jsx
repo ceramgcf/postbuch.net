@@ -13,7 +13,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { Trash2, RefreshCw, CheckCheck, Banknote, AlertTriangle, Archive, FileUp, MessageCircle, MoreHorizontal } from 'lucide-react';
 import { useDarstellung } from '@/hooks/useDarstellung';
-import { cn } from '@/lib/utils';
+import { cn, heuteISO } from '@/lib/utils';
 import { useNavigate } from 'react-router';
 
 // Auswahl der Modellstufe bei der Wiederverarbeitung. 'auto' = normales
@@ -158,7 +158,7 @@ export function ActionBar({ postid, currentStatus, art, hasRechnung, isBezahlt, 
   };
 
   const handleMarkPaid = async () => {
-    const dateStr = new Date().toISOString().split('T')[0];
+    const dateStr = heuteISO();
     // Bei Teilzahlungen legt „Bezahlt“ eine Zahlung über den Rest an; das
     // Rückgängigmachen stellt deshalb die vorherigen Zahlungen wieder her.
     const vorher = await api.postbuch.zahlungen(postid).catch(() => null);

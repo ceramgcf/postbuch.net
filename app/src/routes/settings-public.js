@@ -30,6 +30,7 @@ import * as onedrive from '../lib/storage/onedrive.js';
 import * as lokal from '../lib/storage/lokal.js';
 import db from '../db.js';
 import { appLog } from '../app-log.js';
+import { backupUeberfaelligSeit } from '../jobs/backup.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { getCacheMode, setCacheMode } from '../lib/cache-mode.js';
 import { subscriptionFeatureUnlocked } from '../lib/claude-subscription.js';
@@ -158,12 +159,15 @@ router.post('/debug-mode', requireAdmin, async (req, res) => {
 // Nur das Bit, das für die Warnung zählt — Cron-Ausdruck & Co. bleiben
 // admin-only in /api/backup/settings. Ein Cron, der mangels Ablage-Ordner
 // jede Nacht folgenlos abbricht (siehe jobs/backup.js), zählt hier als aus.
+// `ueberfaelligSeit`: Termin, seit dem keine automatische Sicherung gelang.
 
 router.get('/backup-status', async (req, res) => {
   try {
     const settings = await loadDynamicSettings();
     const backupConfig = settings.backup ?? { enabled: false };
-    res.json({ enabled: backupConfig.enabled === true && !!getFolders(settings).backup });
+    const enabled = backupConfig.enabled === true && !!getFolders(settings).backup;
+    const seit = enabled ? await backupUeberfaelligSeit() : null;
+    res.json({ enabled, ueberfaelligSeit: seit ? seit.toISOString() : null });
   } catch (err) {
     console.error('[settings-public] backup-status Fehler:', err);
     res.status(500).json({ error: err.message });

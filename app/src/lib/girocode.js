@@ -15,11 +15,22 @@
 
 import { toNumeric } from './coerce.js';
 
-/** IBAN-Prüfziffer nach ISO 13616 (Modulo 97). */
+// Feste Länge je Land (IBAN-Register). Für nicht aufgeführte Länder zählt nur
+// die Prüfziffer.
+const IBAN_LAENGE = {
+  AD: 24, AT: 20, BE: 16, BG: 22, CH: 21, CY: 28, CZ: 24, DE: 22, DK: 18, EE: 20,
+  ES: 24, FI: 18, FR: 27, GB: 22, GR: 27, HR: 21, HU: 28, IE: 22, IS: 26, IT: 27,
+  LI: 21, LT: 20, LU: 20, LV: 21, MC: 27, MT: 31, NL: 18, NO: 15, PL: 28, PT: 25,
+  RO: 24, SE: 24, SI: 19, SK: 24, SM: 27, VA: 22,
+};
+
+/** IBAN-Prüfziffer nach ISO 13616 (Modulo 97) und Länge je Land. */
 export function istGueltigeIban(iban) {
   if (typeof iban !== 'string') return false;
   const s = iban.replace(/\s+/g, '').toUpperCase();
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(s)) return false;
+  const laenge = IBAN_LAENGE[s.slice(0, 2)];
+  if (laenge && s.length !== laenge) return false;
   const umgestellt = s.slice(4) + s.slice(0, 4);
   let rest = 0;
   for (const z of umgestellt) {
@@ -27,6 +38,27 @@ export function istGueltigeIban(iban) {
     for (const ziffer of wert) rest = (rest * 10 + Number(ziffer)) % 97;
   }
   return rest === 1;
+}
+
+/**
+ * Leert IBANs im KI-Ergebnis, die Länge oder Prüfziffer nicht bestehen. Eine
+ * verlesene IBAN ist schlimmer als keine: Sie sieht richtig aus und landet in
+ * der Überweisung. Es wird nicht noch einmal gelesen; ein GiroCode auf der
+ * Rechnung füllt das Feld danach (uebernehmeGirocode).
+ *
+ * @param {object} extractedData  KI-Ergebnis, wird an Ort und Stelle geändert
+ * @returns {string[]}  Blöcke, deren IBAN geleert wurde
+ */
+export function leereUngueltigeIbans(extractedData) {
+  const geleert = [];
+  for (const { block } of Object.values(ZIELE)) {
+    const b = extractedData?.[block];
+    if (!b || typeof b !== 'object' || b.iban == null || b.iban === '') continue;
+    if (istGueltigeIban(b.iban)) continue;
+    b.iban = null;
+    geleert.push(block);
+  }
+  return geleert;
 }
 
 /**

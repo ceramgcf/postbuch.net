@@ -6,4 +6,4 @@ Wants=docker.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/postbuch/postbuch-update-agent.sh
-TimeoutStartSec=7200
+TimeoutStartSec=infinity

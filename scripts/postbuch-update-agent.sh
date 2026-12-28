@@ -264,38 +264,51 @@ dienste_json() {
     printf ']'
 }
 
+# Dateien der gewählten Stufe: LK_GESAMT, LK_VORHANDEN (Bytes) und LK_VOLL.
+lokalki_stand() { # $1 Modellordner oder leer
+    local dir="$1" rolle datei sha bytes url groesse
+    LK_GESAMT=0; LK_VORHANDEN=0; LK_VOLL=true
+    while IFS='|' read -r rolle datei sha bytes url; do
+        [[ -n "$datei" ]] || continue
+        LK_GESAMT=$(( LK_GESAMT + bytes ))
+        if [[ -n "$dir" ]] && hostconfig_datei_fertig "$dir" "$datei" "$sha" "$bytes"; then
+            LK_VORHANDEN=$(( LK_VORHANDEN + bytes ))
+        else
+            LK_VOLL=false
+            groesse=0
+            [[ -n "$dir" ]] && groesse=$(stat -c %s -- "$dir/$datei.part" 2>/dev/null || echo 0)
+            [[ "$groesse" =~ ^[0-9]{1,15}$ ]] && LK_VORHANDEN=$(( LK_VORHANDEN + groesse ))
+        fi
+    done < <(hostconfig_lokalki_stufe_dateien)
+}
+
 # Modelle der lokalen KI: Bedarf der passenden Stufe und was davon vorliegt.
 lokalki_json() {
-    local gpu="$1" vram='' dir zeile rolle datei sha bytes url vorhanden=0 voll=true groesse
+    local gpu="$1" vram='' dir wahl modelle='' LK_GESAMT=0 LK_VORHANDEN=0 LK_VOLL=false
     local profil=false stufe_aktiv modell_aktiv
     hostconfig_profil_aktiv "$INSTALL_DIR/.env" lokalki && profil=true
     stufe_aktiv=$(hostconfig_env_lesen "$INSTALL_DIR/data/lokalki.env" POSTBUCH_LOKALKI_STUFE)
     modell_aktiv=$(hostconfig_env_lesen "$INSTALL_DIR/data/lokalki.env" POSTBUCH_LOKALKI_MODELL)
     [[ "$stufe_aktiv" =~ ^[a-z0-9-]{1,32}$ ]] || stufe_aktiv=''
     [[ "$modell_aktiv" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || modell_aktiv=''
+    dir=$(hostconfig_modelle_dir "$INSTALL_DIR" lesen) || dir=''
+    [[ -n "$gpu" && "${gpu##*|}" == true ]] && vram="${gpu%%|*}"
+    # Stand je Modell, für das es auf diesem Rechner eine Stufe gibt.
+    for wahl in $HOSTCONFIG_LOKALKI_MODELLE; do
+        hostconfig_lokalki_manifest "$INSTALL_DIR" "$wahl" && hostconfig_lokalki_stufe "$vram" || continue
+        lokalki_stand "$dir"
+        modelle+="${modelle:+, }$(printf '{ "wahl": "%s", "bytes": %s, "vorhandenBytes": %s }' "$wahl" "$LK_GESAMT" "$LK_VORHANDEN")"
+    done
     if ! hostconfig_lokalki_manifest "$INSTALL_DIR"; then
         printf '{ "profilAktiv": %s, "stufe": "%s", "modell": "%s", "bedarf": null }' "$profil" "$stufe_aktiv" "$modell_aktiv"
         return
     fi
-    [[ -n "$gpu" && "${gpu##*|}" == true ]] && vram="${gpu%%|*}"
-    hostconfig_lokalki_stufe "$vram" || { printf 'null'; return; }
-    dir=$(hostconfig_modelle_dir "$INSTALL_DIR" lesen) || dir=''
-    local gesamt=0
-    while IFS='|' read -r rolle datei sha bytes url; do
-        [[ -n "$datei" ]] || continue
-        gesamt=$(( gesamt + bytes ))
-        if [[ -n "$dir" ]] && hostconfig_datei_fertig "$dir" "$datei" "$sha" "$bytes"; then
-            vorhanden=$(( vorhanden + bytes ))
-        else
-            voll=false
-            groesse=0
-            [[ -n "$dir" ]] && groesse=$(stat -c %s -- "$dir/$datei.part" 2>/dev/null || echo 0)
-            [[ "$groesse" =~ ^[0-9]{1,15}$ ]] && vorhanden=$(( vorhanden + groesse ))
-        fi
-    done < <(hostconfig_lokalki_stufe_dateien)
-    printf '{ "profilAktiv": %s, "stufe": "%s", "modell": "%s", "bedarf": { "modell": "%s", "stufe": "%s", "gpu": %s, "kontext": %s, "ramMiB": %s, "bytes": %s }, "vorhandenBytes": %s, "vollstaendig": %s }' \
+    # Ohne passende Stufe (Karte gerade nicht erkannt) zählt die laufende.
+    hostconfig_lokalki_stufe "$vram" || hostconfig_lokalki_stufe_name "$stufe_aktiv" || { printf 'null'; return; }
+    lokalki_stand "$dir"
+    printf '{ "profilAktiv": %s, "stufe": "%s", "modell": "%s", "bedarf": { "modell": "%s", "stufe": "%s", "gpu": %s, "kontext": %s, "ramMiB": %s, "bytes": %s }, "vorhandenBytes": %s, "vollstaendig": %s, "wahl": "%s", "modelle": [%s] }' \
         "$profil" "$stufe_aktiv" "$modell_aktiv" "$LK_MODELL" "$LK_STUFE" \
-        "$([[ "$LK_GPU" == ja ]] && echo true || echo false)" "$LK_KONTEXT" "$LK_RAM" "$gesamt" "$vorhanden" "$voll"
+        "$([[ "$LK_GPU" == ja ]] && echo true || echo false)" "$LK_KONTEXT" "$LK_RAM" "$LK_GESAMT" "$LK_VORHANDEN" "$LK_VOLL" "$LK_WAHL" "$modelle"
 }
 
 stack_json() {
@@ -309,7 +322,7 @@ stack_json() {
         gpu_json=$(printf '{ "name": "%s", "vramMiB": %s, "dockerBereit": %s }' "$name" "$vram" "$bereit")
     fi
     dir=$(hostconfig_modelle_dir "$INSTALL_DIR" lesen) || dir="$INSTALL_DIR"
-    frei=$(df -B1 --output=avail -- "$dir" 2>/dev/null | tail -n1 | tr -d ' ')
+    frei=$(hostconfig_frei_bytes "$dir")
     [[ "$frei" =~ ^[0-9]{1,15}$ ]] || frei=null
     ram=$(hostconfig_ram_mib 2>/dev/null) || ram=null
     printf '{ "gpu": %s, "dienste": %s, "lokalki": %s, "platteFreiBytes": %s, "ramMiB": %s }' \
@@ -338,8 +351,8 @@ heartbeat() {
     atomar_schreiben "$AGENT_JSON" <<EOF
 {
   "version": $PROTOKOLL,
-  "agentVersion": "2.12",
-  "capabilities": ["update", "zielversion", "netzwerk", "module", "embedding", "port", "freigabe", "postgres-umzug", "lokalki", "entfernen", "stack", "ablage", "duckdns-schalter", "tunnel"],
+  "agentVersion": "2.13",
+  "capabilities": ["update", "zielversion", "netzwerk", "module", "embedding", "port", "freigabe", "postgres-umzug", "lokalki", "entfernen", "stack", "ablage", "duckdns-schalter", "tunnel", "lokalki-modelle"],
   "modus": "$AGENT_MODE",
   "docker": "${DOCKER_ART:-null}",
   "letzterLaufAm": "$(date -u '+%Y-%m-%dT%H:%M:%SZ')",
@@ -613,7 +626,7 @@ hostconfig_fortschritt_hook() { # $1 Bytes $2 gesamt $3 phase
         download) meldung="Modell wird heruntergeladen." ;;
         pruefung) meldung="Modelldatei wird geprüft." ;;
         image)    meldung="Programm der lokalen KI wird heruntergeladen." ;;
-        start)    meldung="Lokale KI startet." ;;
+        start)    meldung="Lokale KI startet."; rm -f -- "$LOKALKI_OFFEN" "$LOKALKI_OFFEN.versuch" ;;
         kopie)    meldung="Ablage wird kopiert." ;;
         start_app) meldung="Anwendung startet mit dem neuen Ablageordner." ;;
         *) return 0 ;;
@@ -626,13 +639,23 @@ hostconfig_fortschritt_hook() { # $1 Bytes $2 gesamt $3 phase
     fi
 }
 
+# Abgelöste Modelldateien löschen, sobald ihr Tag um ist (data/lokalki-alt.kv).
+lokalki_alt_aufraeumen() {
+    [[ "$AGENT_MODE" == "normal" && -f "$INSTALL_DIR/data/lokalki-alt.kv" ]] || return 0
+    stack_bibliothek || return 0
+    declare -F hostconfig_lokalki_alt_aufraeumen >/dev/null || return 0
+    hostconfig_lokalki_alt_aufraeumen "$INSTALL_DIR" || return 0
+    log "Dateien des vorherigen lokalen Modells gelöscht."
+    heartbeat
+}
+
 # ── Modell der lokalen KI ohne Auftrag ───────────────────────────────────────
 # Ein Release kann das kuratierte Modell wechseln (lokal-modelle.kv). Läuft die
 # lokale KI noch mit dem alten, richtet der Agent das neue genauso ein wie beim
-# Einschalten: laden, prüfen, umschalten, Gesundheit abwarten, erst dann die
-# alten Dateien löschen. Scheitert etwas, läuft das alte Modell weiter
-# (Rücktausch in hostconfig_lokalki_an). Ein nur nicht rechtzeitig fertiger
-# Download (rc 3) wird beim nächsten Tick fortgesetzt; jeder andere Fehlschlag
+# Einschalten: laden, prüfen, umschalten, Gesundheit abwarten; die alten
+# Dateien verschwinden einen Tag später. Scheitert etwas, läuft das alte Modell weiter
+# (Rücktausch in hostconfig_lokalki_an). Ein unterbrochener
+# Download (rc 3) wird nach zehn Minuten fortgesetzt; jeder andere Fehlschlag
 # sperrt weitere Versuche für sechs Stunden.
 lokalki_modell_automatisch() {
     [[ "$AGENT_MODE" == "normal" ]] || return 0
@@ -660,10 +683,10 @@ lokalki_modell_automatisch() {
         0) rm -f -- "$marker"
            log "Lokale KI läuft mit dem neuen Modell."
            status_schreiben "$A_NONCE" "erfolgreich" "fertig" 0 "Lokale KI auf das neue Modell umgestellt." "$A_TYP" ;;
-        3) rm -f -- "$marker"
-           log "Download des neuen Modells nicht rechtzeitig fertig; wird fortgesetzt."
+        3) touch -d "@$(( $(date +%s) - 21000 ))" -- "$marker"   # in zehn Minuten weiter
+           log "Download des neuen Modells unterbrochen; wird fortgesetzt."
            status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" 3 \
-               "Download des neuen Modells nicht rechtzeitig fertig. Er wird automatisch fortgesetzt." "$A_TYP" ;;
+               "Der Download des neuen Modells wurde unterbrochen und wird automatisch fortgesetzt." "$A_TYP" ;;
         *) date -u '+%Y-%m-%dT%H:%M:%SZ' > "$marker"
            log "Neues Modell nicht eingerichtet (Exit $rc); das bisherige läuft weiter."
            status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" "$rc" \
@@ -825,15 +848,160 @@ vorige_update_nonce() {
     [[ "$nonce" != "00000000000000000000000000000000" ]] && printf '%s' "$nonce"
 }
 
+# Was ein Hostauftrag gerade tut, in Worten für den Reiter Stack. Die Werte
+# sind oben bereits gegen ein festes Zeichenmuster geprüft.
+auftrag_bezeichnung() {
+    case "$1:$2" in
+        module:lokalki:an)      echo "Lokale KI wird eingerichtet: Modell laden und Dienst starten …" ;;
+        module:lokalki:gemma|module:lokalki:glimmer) echo "Modell der lokalen KI wird gewechselt …" ;;
+        module:lokalki:aus)     echo "Lokale KI wird abgeschaltet …" ;;
+        module:lokalki:entfernen) echo "Lokale KI wird entfernt …" ;;
+        module:scanner:an)      echo "Scanner-Dienst wird eingeschaltet …" ;;
+        module:scanner:aus)     echo "Scanner-Dienst wird abgeschaltet …" ;;
+        module:embedding:an)    echo "Embedding-Dienst wird eingeschaltet …" ;;
+        module:embedding:aus)   echo "Embedding-Dienst wird abgeschaltet …" ;;
+        module:*)               echo "Dienst wird umgeschaltet …" ;;
+        port:*)                 echo "Port der Weboberfläche wird umgestellt …" ;;
+        duckdns:aus)            echo "HTTPS über DuckDNS wird abgeschaltet …" ;;
+        duckdns:*)              echo "HTTPS über DuckDNS wird eingerichtet …" ;;
+        freigabe:*)             echo "Erreichbarkeit im Heimnetz wird umgestellt …" ;;
+        ablage:*)               echo "Ablageordner wird umgestellt …" ;;
+        tunnel:an)              echo "Zugang von außen wird gestartet …" ;;
+        tunnel:aus)             echo "Zugang von außen wird abgeschaltet …" ;;
+        tunnel:entfernen)       echo "Zugang von außen wird entfernt …" ;;
+        netzwerk:*)             echo "Netzwerk der Container wird umgestellt …" ;;
+        *)                      echo "Host-Konfiguration wird angewendet." ;;
+    esac
+}
+
+# Führt den übernommenen Hostauftrag aus (A_NONCE, A_TYP, A_WERT, A_SECRET,
+# A_PFAD) und beendet den Agentenlauf.
+hostauftrag_ausfuehren() {
+    : > "$LOGFILE"; chmod 600 "$LOGFILE" 2>/dev/null || true
+    log "Hostauftrag Typ=$A_TYP übernommen (nonce=$A_NONCE)."
+    status_schreiben "$A_NONCE" "laeuft" "hostconfig" "" "$(auftrag_bezeichnung "$A_TYP" "$A_WERT")" "$A_TYP"
+    HOSTCONFIG="$AGENT_LIB/postbuch-hostconfig.sh"
+    if [[ ! -r "$HOSTCONFIG" ]]; then
+        status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" 1 "Host-Konfigurationsmodul fehlt." "$A_TYP"
+        exit 1
+    fi
+    # Die Bibliothek enthält ausschließlich feste Funktionen; Fremdwerte
+    # werden dort nochmals je Auftragstyp validiert und niemals geloggt.
+    source "$HOSTCONFIG"
+    # Jeder neue Auftrag zur Oberfläche ersetzt eine offene Bestätigung.
+    [[ "$A_TYP" == freigabe && "$A_WERT" == web:* ]] && rm -f -- "$WEB_BESTAETIGUNG" "$UPDATE_DIR/bestaetigung.kv"
+    HOSTCONFIG_RC=0
+    HOSTCONFIG_ARG="$A_SECRET"
+    [[ "$A_TYP" == ablage ]] && HOSTCONFIG_ARG="$A_PFAD"
+    hostconfig_anwenden "$INSTALL_DIR" "$A_TYP" "$A_WERT" "$HOSTCONFIG_ARG" || HOSTCONFIG_RC=$?
+    if (( HOSTCONFIG_RC == 0 )); then
+        hostdateien_besitz_reparieren || true
+        if [[ "$A_TYP" == freigabe && "$A_WERT" == web:lokal ]]; then
+            printf 'nonce=%s\nbis=%s\n' "$A_NONCE" "$(( $(date -u '+%s') + 120 ))" > "$WEB_BESTAETIGUNG"
+            chmod 600 "$WEB_BESTAETIGUNG" 2>/dev/null || true
+            log "Oberfläche nur über HTTPS erreichbar; Bestätigung binnen zwei Minuten erwartet."
+        fi
+        if [[ "$A_TYP" == duckdns ]]; then
+            # Neu eingerichtet oder abgeschaltet: Besitz und Stand beginnen neu.
+            # Mit Domain und Token übernimmt dieser Rechner die Domain (siehe
+            # duckdns_ip_nachfuehren); geprüft wird im nächsten Lauf.
+            rm -f -- "$STATE_DIR/duckdns-ip" "$STATE_DIR/duckdns-stand" "$STATE_DIR/duckdns-takt" "$STATE_DIR/duckdns-anspruch"
+            [[ "$A_WERT" =~ ^[a-z0-9-]{1,63}\.duckdns\.org$ ]] && printf '%s\n' "$A_WERT" > "$STATE_DIR/duckdns-anspruch"
+        fi
+        [[ "$A_TYP" == module && "$A_WERT" == lokalki:* ]] && rm -f -- "$LOKALKI_OFFEN" "$LOKALKI_OFFEN.versuch"
+        status_schreiben "$A_NONCE" "erfolgreich" "fertig" 0 "Host-Konfiguration abgeschlossen." "$A_TYP"
+        cp -f "$STATUS_JSON" "$VERLAUF/$A_NONCE/status.json" 2>/dev/null || true
+        heartbeat
+        exit 0
+    fi
+    hostdateien_besitz_reparieren || true
+    if [[ "$A_TYP" == module && "$A_WERT" == lokalki:* ]]; then
+        if (( HOSTCONFIG_RC == 3 )); then : > "$LOKALKI_OFFEN.versuch"; else rm -f -- "$LOKALKI_OFFEN" "$LOKALKI_OFFEN.versuch"; fi
+    fi
+    case "$HOSTCONFIG_RC" in
+        3) HOSTCONFIG_MELDUNG="Der Download wurde unterbrochen und wird automatisch fortgesetzt." ;;
+        4) HOSTCONFIG_MELDUNG="Zu wenig freier Speicherplatz: Nach dem Laden des Modells müssen noch 5 GB frei bleiben." ;;
+        5) HOSTCONFIG_MELDUNG="Zu wenig Speicher für die lokale KI: Arbeitsspeicher und Grafikspeicher zusammen müssen mindestens 24 GB ergeben." ;;
+        *) HOSTCONFIG_MELDUNG="Host-Konfiguration fehlgeschlagen und wurde zurückgetauscht." ;;
+    esac
+    # Feste Begründung aus der Bibliothek (Ablage), nie Nutzereingaben.
+    [[ -n "${HOSTCONFIG_GRUND:-}" ]] && HOSTCONFIG_MELDUNG="$HOSTCONFIG_GRUND"
+    status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" "$HOSTCONFIG_RC" "$HOSTCONFIG_MELDUNG" "$A_TYP"
+    cp -f "$STATUS_JSON" "$VERLAUF/$A_NONCE/status.json" 2>/dev/null || true
+    heartbeat
+    exit 1
+}
+
+# ── Unterbrochene Läufe ──────────────────────────────────────────────────────
+# Ist der Rechner mitten in einem Auftrag ausgegangen, stünde er für immer auf
+# „läuft“, und die App nähme weder Stack-Aufträge noch Updates an. Dieser Lauf
+# hält die Sperre, also arbeitet niemand mehr daran.
+unterbrochenen_lauf_beenden() {
+    command -v flock >/dev/null 2>&1 || return 0
+    [[ -f "$STATUS_JSON" && ! -L "$STATUS_JSON" ]] || return 0
+    local inhalt nonce typ=update phase=unterbrochen meldung
+    inhalt=$(head -c 4096 -- "$STATUS_JSON" 2>/dev/null) || return 0
+    [[ "$inhalt" =~ \"status\":\ *\"laeuft\" && "$inhalt" =~ \"nonce\":\ *\"([0-9a-f]{32})\" ]] || return 0
+    nonce="${BASH_REMATCH[1]}"
+    [[ "$inhalt" =~ \"typ\":\ *\"([a-z]+)\" ]] && typ="${BASH_REMATCH[1]}"
+    [[ "$inhalt" =~ \"begonnenAm\":\ *\"([0-9TZ:-]{20})\" ]] && BEGONNEN_AM="${BASH_REMATCH[1]}"
+    meldung="Der Auftrag wurde unterbrochen, etwa durch Ausschalten des Rechners. Bitte erneut starten."
+    if [[ "$typ" == update ]]; then
+        phase=fehler-vor-start
+        grep -q '##PHASE:up' "$LOGFILE" 2>/dev/null && phase=fehler-nach-start
+        meldung="Das Update wurde unterbrochen, etwa durch Ausschalten des Rechners. Bitte erneut starten."
+    elif [[ "$typ" == module && -f "$LOKALKI_OFFEN" ]]; then
+        meldung="Der Download wurde unterbrochen und wird automatisch fortgesetzt."
+    fi
+    log "Unterbrochener Lauf beendet (Typ=$typ, nonce=$nonce)."
+    status_schreiben "$nonce" "fehlgeschlagen" "$phase" 1 "$meldung" "$typ"
+}
+
+# Angefangener Download der lokalen KI: Die gewünschte Einstellung steht im
+# privaten Zustand des Agenten, bis das Modell geladen ist. Nach einem Neustart
+# geht es sofort weiter, nach einer Netzstörung alle zehn Minuten, höchstens
+# sieben Tage lang. Vor dem ersten Start des Modells verfällt der Vermerk,
+# damit ein scheiternder Start sich nicht wiederholt.
+LOKALKI_OFFEN="$STATE_DIR/lokalki-offen"
+LOKALKI_LADEAUFTRAG_RE='^lokalki:(an|gemma|glimmer)$'
+lokalki_download_fortsetzen() {
+    [[ "$AGENT_MODE" == "normal" && -f "$LOKALKI_OFFEN" && ! -e "$ANFORDERUNG" ]] || return 0
+    local jetzt; jetzt=$(date +%s)
+    A_WERT=$(head -n1 -- "$LOKALKI_OFFEN" 2>/dev/null)
+    if ! [[ "$A_WERT" =~ $LOKALKI_LADEAUFTRAG_RE ]] || (( jetzt - $(stat -c %Y -- "$LOKALKI_OFFEN") > 604800 )); then
+        rm -f -- "$LOKALKI_OFFEN" "$LOKALKI_OFFEN.versuch"
+        return 0
+    fi
+    [[ -f "$LOKALKI_OFFEN.versuch" ]] && (( jetzt - $(stat -c %Y -- "$LOKALKI_OFFEN.versuch") < 600 )) && return 0
+    A_NONCE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); A_TYP=module; A_SECRET=''; A_PFAD=''
+    mkdir -p "$VERLAUF/$A_NONCE" 2>/dev/null || true
+    BEGONNEN_AM="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    hostauftrag_ausfuehren
+}
+
+# Früher eingerichtete Units beenden jeden Lauf nach zwei Stunden, auch einen
+# Download, der noch vorankommt. Abbrüche bei Stillstand regelt der Agent selbst.
+agent_unit_zeitlimit_anheben() {
+    local unit=/etc/systemd/system/postbuch-update-agent.service
+    [[ $(id -u) -eq 0 && -f "$unit" && ! -L "$unit" ]] || return 0
+    grep -qx 'TimeoutStartSec=7200' "$unit" || return 0
+    sed -i 's/^TimeoutStartSec=7200$/TimeoutStartSec=infinity/' "$unit" && systemctl daemon-reload >/dev/null 2>&1
+    return 0
+}
+
 # ── Hauptlauf ────────────────────────────────────────────────────────────────
 
 heartbeat
 [[ "${POSTBUCH_AGENT_EXEC_KOPIE:-0}" == "1" ]] || web_bestaetigung_pruefen
 
 if [[ "${POSTBUCH_AGENT_EXEC_KOPIE:-0}" != "1" ]]; then
+agent_unit_zeitlimit_anheben
+unterbrochenen_lauf_beenden
 postgres_umzug_automatisch
 postgres_image_automatisch
 lokalki_modell_automatisch
+lokalki_alt_aufraeumen
+lokalki_download_fortsetzen
 duckdns_stand_vorher=$(cat -- "$STATE_DIR/duckdns-stand" 2>/dev/null || true)
 duckdns_ip_nachfuehren
 # Der Heartbeat oben kennt das Ergebnis dieses Laufs noch nicht; sonst zeigt die
@@ -896,31 +1064,6 @@ if [[ "$AM_S" -eq 0 ]] || (( JETZT_S - AM_S > MAX_ALTER_MIN * 60 )) || (( AM_S -
     exit 0
 fi
 
-# Was ein Hostauftrag gerade tut, in Worten für den Reiter Stack. Die Werte
-# sind oben bereits gegen ein festes Zeichenmuster geprüft.
-auftrag_bezeichnung() {
-    case "$1:$2" in
-        module:lokalki:an)      echo "Lokale KI wird eingerichtet: Modell laden und Dienst starten …" ;;
-        module:lokalki:aus)     echo "Lokale KI wird abgeschaltet …" ;;
-        module:lokalki:entfernen) echo "Lokale KI wird entfernt …" ;;
-        module:scanner:an)      echo "Scanner-Dienst wird eingeschaltet …" ;;
-        module:scanner:aus)     echo "Scanner-Dienst wird abgeschaltet …" ;;
-        module:embedding:an)    echo "Embedding-Dienst wird eingeschaltet …" ;;
-        module:embedding:aus)   echo "Embedding-Dienst wird abgeschaltet …" ;;
-        module:*)               echo "Dienst wird umgeschaltet …" ;;
-        port:*)                 echo "Port der Weboberfläche wird umgestellt …" ;;
-        duckdns:aus)            echo "HTTPS über DuckDNS wird abgeschaltet …" ;;
-        duckdns:*)              echo "HTTPS über DuckDNS wird eingerichtet …" ;;
-        freigabe:*)             echo "Erreichbarkeit im Heimnetz wird umgestellt …" ;;
-        ablage:*)               echo "Ablageordner wird umgestellt …" ;;
-        tunnel:an)              echo "Zugang von außen wird gestartet …" ;;
-        tunnel:aus)             echo "Zugang von außen wird abgeschaltet …" ;;
-        tunnel:entfernen)       echo "Zugang von außen wird entfernt …" ;;
-        netzwerk:*)             echo "Netzwerk der Container wird umgestellt …" ;;
-        *)                      echo "Host-Konfiguration wird angewendet." ;;
-    esac
-}
-
 # Nonce vor jeder Mutation atomar reservieren. Ein Crash nach diesem Punkt darf
 # denselben Hostauftrag nie ein zweites Mal ausführen.
 if ! mkdir "$VERLAUF/$A_NONCE" 2>/dev/null; then
@@ -932,55 +1075,11 @@ fi
 
 if [[ "$A_TYP" != "update" ]]; then
     rm -f "$INFLIGHT" "$ANFORDERUNG_KOPIE"
-    : > "$LOGFILE"; chmod 600 "$LOGFILE" 2>/dev/null || true
-    log "Hostauftrag Typ=$A_TYP übernommen (nonce=$A_NONCE)."
-    status_schreiben "$A_NONCE" "laeuft" "hostconfig" "" "$(auftrag_bezeichnung "$A_TYP" "$A_WERT")" "$A_TYP"
-    HOSTCONFIG="$AGENT_LIB/postbuch-hostconfig.sh"
-    if [[ ! -r "$HOSTCONFIG" ]]; then
-        status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" 1 "Host-Konfigurationsmodul fehlt." "$A_TYP"
-        exit 1
+    if [[ "$A_TYP" == module && "$A_WERT" == lokalki:* ]]; then
+        rm -f -- "$LOKALKI_OFFEN" "$LOKALKI_OFFEN.versuch"
+        [[ "$A_WERT" =~ $LOKALKI_LADEAUFTRAG_RE ]] && printf '%s\n' "$A_WERT" > "$LOKALKI_OFFEN"
     fi
-    # Die Bibliothek enthält ausschließlich feste Funktionen; Fremdwerte
-    # werden dort nochmals je Auftragstyp validiert und niemals geloggt.
-    source "$HOSTCONFIG"
-    # Jeder neue Auftrag zur Oberfläche ersetzt eine offene Bestätigung.
-    [[ "$A_TYP" == freigabe && "$A_WERT" == web:* ]] && rm -f -- "$WEB_BESTAETIGUNG" "$UPDATE_DIR/bestaetigung.kv"
-    HOSTCONFIG_RC=0
-    HOSTCONFIG_ARG="$A_SECRET"
-    [[ "$A_TYP" == ablage ]] && HOSTCONFIG_ARG="$A_PFAD"
-    hostconfig_anwenden "$INSTALL_DIR" "$A_TYP" "$A_WERT" "$HOSTCONFIG_ARG" || HOSTCONFIG_RC=$?
-    if (( HOSTCONFIG_RC == 0 )); then
-        hostdateien_besitz_reparieren || true
-        if [[ "$A_TYP" == freigabe && "$A_WERT" == web:lokal ]]; then
-            printf 'nonce=%s\nbis=%s\n' "$A_NONCE" "$(( $(date -u '+%s') + 120 ))" > "$WEB_BESTAETIGUNG"
-            chmod 600 "$WEB_BESTAETIGUNG" 2>/dev/null || true
-            log "Oberfläche nur über HTTPS erreichbar; Bestätigung binnen zwei Minuten erwartet."
-        fi
-        if [[ "$A_TYP" == duckdns ]]; then
-            # Neu eingerichtet oder abgeschaltet: Besitz und Stand beginnen neu.
-            # Mit Domain und Token übernimmt dieser Rechner die Domain (siehe
-            # duckdns_ip_nachfuehren); geprüft wird im nächsten Lauf.
-            rm -f -- "$STATE_DIR/duckdns-ip" "$STATE_DIR/duckdns-stand" "$STATE_DIR/duckdns-takt" "$STATE_DIR/duckdns-anspruch"
-            [[ "$A_WERT" =~ ^[a-z0-9-]{1,63}\.duckdns\.org$ ]] && printf '%s\n' "$A_WERT" > "$STATE_DIR/duckdns-anspruch"
-        fi
-        status_schreiben "$A_NONCE" "erfolgreich" "fertig" 0 "Host-Konfiguration abgeschlossen." "$A_TYP"
-        cp -f "$STATUS_JSON" "$VERLAUF/$A_NONCE/status.json" 2>/dev/null || true
-        heartbeat
-        exit 0
-    fi
-    hostdateien_besitz_reparieren || true
-    case "$HOSTCONFIG_RC" in
-        3) HOSTCONFIG_MELDUNG="Download nicht rechtzeitig fertig. Erneutes Einschalten setzt ihn fort." ;;
-        4) HOSTCONFIG_MELDUNG="Zu wenig freier Speicherplatz: Nach dem Laden des Modells müssen noch 5 GB frei bleiben." ;;
-        5) HOSTCONFIG_MELDUNG="Zu wenig Speicher für die lokale KI: Arbeitsspeicher und Grafikspeicher zusammen müssen mindestens 24 GB ergeben." ;;
-        *) HOSTCONFIG_MELDUNG="Host-Konfiguration fehlgeschlagen und wurde zurückgetauscht." ;;
-    esac
-    # Feste Begründung aus der Bibliothek (Ablage), nie Nutzereingaben.
-    [[ -n "${HOSTCONFIG_GRUND:-}" ]] && HOSTCONFIG_MELDUNG="$HOSTCONFIG_GRUND"
-    status_schreiben "$A_NONCE" "fehlgeschlagen" "hostconfig" "$HOSTCONFIG_RC" "$HOSTCONFIG_MELDUNG" "$A_TYP"
-    cp -f "$STATUS_JSON" "$VERLAUF/$A_NONCE/status.json" 2>/dev/null || true
-    heartbeat
-    exit 1
+    hostauftrag_ausfuehren
 fi
 
 # ── Ab hier wird gearbeitet ──────────────────────────────────────────────────

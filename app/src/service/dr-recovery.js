@@ -222,6 +222,9 @@ async function runRecovery({ sessionId, jobId, rootFolderId, backend }) {
     }
 
     // Phase 5: Filename-Fallback für stillUnmatched-Zeilen
+    // Eine Datei, deren Inhalt schon zu einem Dokument gehört, steht hier nicht
+    // mehr zur Wahl.
+    const vergeben = new Set(matchedByHash.map((m) => m.fileId));
     const matchedByName = [];
     const trulyUnmatched = [];
 
@@ -237,11 +240,11 @@ async function runRecovery({ sessionId, jobId, rootFolderId, backend }) {
       for (const cn of candidateNames) {
         if (!cn) continue;
         // Exakter Match auf normalisierten Namen
-        const exact = nameToFiles.get(cn) || [];
+        const exact = (nameToFiles.get(cn) || []).filter(f => !vergeben.has(f.id));
         if (exact.length === 1) { matchedFile = exact[0]; break; }
         // Substring-Match (postid in Filename) als Fallback
         if (cn === row.postid.toLowerCase()) {
-          const subMatches = onedriveFiles.filter(f => normalizeName(f.name).includes(cn));
+          const subMatches = onedriveFiles.filter(f => !vergeben.has(f.id) && normalizeName(f.name).includes(cn));
           if (subMatches.length === 1) {
             const file = idToFile.get(subMatches[0].id);
             if (file) { matchedFile = file; break; }
@@ -250,7 +253,8 @@ async function runRecovery({ sessionId, jobId, rootFolderId, backend }) {
       }
 
       if (matchedFile) {
-        // Fingerprint nachziehen
+        vergeben.add(matchedFile.id);
+        // Fingerprint nachziehen: Die Prüfsumme beschreibt ab jetzt diese Datei.
         const lgName = legacyOnedriveWerte(backend, {
           id: matchedFile.id, name: matchedFile.name, modified: matchedFile.lastModified || null,
         });
@@ -260,7 +264,7 @@ async function runRecovery({ sessionId, jobId, rootFolderId, backend }) {
                   link = $3,
                   storage_filename = $4, onedrive_filename = $8,
                   storage_modified = $5, onedrive_modified = $9,
-                  sha256 = COALESCE(sha256, $6)
+                  sha256 = $6
             WHERE postid = $1`,
           [row.postid, matchedFile.id, matchedFile.webUrl || null,
            matchedFile.name, matchedFile.lastModified || null, matchedFile.sha256,

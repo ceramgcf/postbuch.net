@@ -31,6 +31,7 @@ const ZUGAENGE = {
   nextcloud_app_password: { name: 'Nextcloud-App-Passwort', link: '/einrichtung/ablage' },
   llm_openai_key:         { name: 'OpenAI-API-Schlüssel', link: '/einrichtung/ki' },
   llm_anthropic_key:      { name: 'Anthropic-API-Schlüssel', link: '/einrichtung/ki' },
+  llm_provider_key_mistral: { name: 'Mistral-API-Schlüssel', link: '/einrichtung/ki' },
   llm_bedrock_key:        { name: 'AWS-Bedrock-Schlüssel', link: '/einrichtung/ki' },
   llm_claude_oauth_token: { name: 'Claude-Abo-Anmeldung', link: '/einrichtung/ki' },
   discord_webhook_url:    { name: 'Discord-Webhook', link: '/einstellungen?tab=benachrichtigungen' },
@@ -93,15 +94,15 @@ export async function stackProfilSichern() {
 const MODUL_HILFE = {
   lokalki: {
     name: 'Die lokale KI',
-    anleitung: 'Ist dieser Rechner dafür geeignet, schalte die lokale KI unter Einstellungen → Stack ein. Andernfalls wähle unter Einstellungen → KI einen erreichbaren Anbieter und ordne dessen Modelle den Aufgaben zu.',
-    link: '/einstellungen?tab=stack',
-    linkText: 'Zum Stack',
+    anleitung: 'Ist dieser Rechner dafür geeignet, schalte die lokale KI unter Einstellungen → KI → Lokale KI ein. Andernfalls richte dort einen erreichbaren Anbieter ein und ordne dessen Modelle den Aufgaben zu.',
+    link: '/einstellungen?tab=ki#lokale-ki',
+    linkText: 'Zur KI',
   },
   embedding: {
     name: 'Der eingebaute Embedding-Dienst',
-    anleitung: 'Unter Einstellungen → Stack den eingebauten Dienst einschalten oder unter Einstellungen → KI → Embeddings einen anderen Dienst wählen. Bis dahin findet die Suche nach Bedeutung nichts Neues.',
-    link: '/einstellungen?tab=stack',
-    linkText: 'Zum Stack',
+    anleitung: 'Unter Einstellungen → KI → Embeddings den eingebauten Dienst einrichten oder einen anderen wählen. Bis dahin findet die Suche nach Bedeutung nichts Neues.',
+    link: '/einstellungen?tab=ki#embeddings',
+    linkText: 'Zur KI',
   },
   scanner: {
     name: 'Der Scanner-Dienst',

@@ -51,7 +51,7 @@ function httpError(message, status, code) {
  */
 export async function ladeVorschlaege(db, ebPostid) {
   const kopf = await db.query(
-    `SELECT kostentraeger, ist_tier FROM postbuch.erstattungsbescheid WHERE postid = $1`, [ebPostid],
+    `SELECT kostentraeger, ist_tier, bescheiddatum FROM postbuch.erstattungsbescheid WHERE postid = $1`, [ebPostid],
   );
   const kostentraeger = kopf.rows[0]?.kostentraeger;
   const spalte = PERIODE_SPALTE.get(kostentraeger);
@@ -104,16 +104,19 @@ export async function ladeVorschlaege(db, ebPostid) {
     const kandidaten = rechnungen.rows.filter((r) => r.status === status);
     if (rest.length === 0 || kandidaten.length === 0) continue;
     const treffer = matchToInvoices({
+      bescheiddatum: kopf.rows[0].bescheiddatum,
       einzelpositionen: rest.map((p) => ({
         behandeltePerson: p.behandelte_person,
         bezugsdatum: p.bezugsdatum,
         rechnungsbetrag: p.rechnungsbetrag,
       })),
-    }, kandidaten, ebPostid, { protokollieren: false });
+    }, kandidaten, ebPostid, {
+      protokollieren: false,
+      ausgeschlossen: (i, r) => abgelehnt.has(`${rest[i].subid}:${r.postid}`),
+    });
     const naechsteRunde = [];
     treffer.forEach((t, i) => {
-      // Abgelehnt: in der nächsten Statusgruppe weitersuchen.
-      if (!t.arz_postid || abgelehnt.has(`${rest[i].subid}:${t.arz_postid}`)) { naechsteRunde.push(rest[i]); return; }
+      if (!t.arz_postid) { naechsteRunde.push(rest[i]); return; }
       const r = kandidaten.find((k) => k.postid === t.arz_postid);
       vorschlaege[rest[i].subid] = {
         arz_postid: r.postid,
@@ -437,8 +440,8 @@ export async function lehneVorschlaegeAb(ebPostid, paare, { von = null } = {}) {
     if (err.code === '23503') throw httpError('Der Bescheid wurde inzwischen geändert. Bitte neu laden.', 409, 'VORSCHLAG_VERALTET');
     throw err;
   }
-  uiLog('INFO', 'erstattungsbescheid', `${ebPostid}: ${liste.length} Rechnungsvorschlag/-vorschläge abgelehnt`,
-    { entity: 'postbuch', entityId: ebPostid });
+  uiLog('UPDATE', 'erstattungsbescheid', ebPostid,
+    `${liste.length} Vorschlag/Vorschläge abgelehnt: ${liste.map((p) => `Position ${p.subid} (${p.arz_postid})`).join(', ')}`);
   return { abgelehnt: liste };
 }
 

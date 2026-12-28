@@ -1,0 +1,18 @@
+# Lokale KI: Muse Glimmer 1.5 (30B, dicht) in kleiner Quantisierung.
+#
+# Format und Leser wie lokal-modelle.kv, dazu start-Zeilen. Es gibt nur Stufen
+# für Karten, auf denen das Modell brauchbar schnell ist; alle anderen Rechner
+# nehmen Gemma. Host-Agenten vor 2.13 lesen diese Datei nicht.
+#
+# start|<schluessel>|<wert>
+#   bild_token:  Obergrenze der Bild-Token je Seite
+#   entwurf_typ: Verfahren des Entwurfsmodells (Standard draft-mtp)
+#   entwurf_max: höchstens so viele Token auf einmal vorschlagen
+#
+# Mit 44 Schichten bleiben auf einer 12-GB-Karte rund 900 MiB für den Desktop.
+modell|muse-glimmer-1.5-30b-iq2xxs|Glimmer 1.5|Apache-2.0
+datei|modell|Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf|e47bd96abd79f277b86a73869b8cdcd29236b8a3a292940aff608cf5ea921339|10740580128|https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/3fd47b689ebdc2e160b537717cae869a85e1811a/Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf
+datei|mmproj|mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf|117d56155de6e58119cc05d29ec1a7a9870c27430ec519648c3323bd3179a629|1664293824|https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/resolve/3fd47b689ebdc2e160b537717cae869a85e1811a/mmproj-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+start|bild_token|2048
+stufe|gpu-voll|15000|ja|49152|all|nein|nein|7629|NVIDIA ab 16 GB
+stufe|gpu-12|11500|ja|49152|44|nein|nein|7629|NVIDIA mit 12 GB, fast ganz auf der Karte

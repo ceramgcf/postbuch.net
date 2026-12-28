@@ -20,6 +20,8 @@ import { empfohlenerSchritt, offeneReste } from '@/pages/AblageUmzugPage';
 import OffeneEingaengeKarte from '@/components/dashboard/OffeneEingaengeKarte';
 import BescheidVorschlaegeKarte from '@/components/dashboard/BescheidVorschlaegeKarte';
 import NachRestoreHinweis from '@/components/dashboard/NachRestoreHinweis';
+import LokalesModellHinweis from '@/components/dashboard/LokalesModellHinweis';
+import EmbeddingModellHinweis from '@/components/dashboard/EmbeddingModellHinweis';
 import AppInstallierenKarte from '@/components/dashboard/AppInstallierenKarte';
 import PersonenFilter, { useDashboardPersonenFilter } from '@/components/dashboard/PersonenFilter';
 import { MODEL_CLASSES } from '@/components/settings/modelClasses';
@@ -66,7 +68,11 @@ function BackupBanner() {
     retry: false,
   });
 
-  if (isLoading || !data || data.enabled) return null;
+  if (isLoading || !data || (data.enabled && !data.ueberfaelligSeit)) return null;
+  const ueberfaellig = data.enabled;
+  const seit = ueberfaellig
+    ? new Date(data.ueberfaelligSeit).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+    : null;
 
   return (
     <div className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3">
@@ -75,15 +81,26 @@ function BackupBanner() {
         <path d="M12 9v4" /><path d="M12 17h.01" />
       </svg>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium text-destructive">Kein Backup aktiv</p>
+        <p className="text-sm font-medium text-destructive">
+          {ueberfaellig ? `Seit dem ${seit} ist kein automatisches Backup gelungen` : 'Kein Backup aktiv'}
+        </p>
         <p className="mt-0.5 text-xs text-destructive/80">
-          Ohne aktives Backup gehen Dokumente und Daten bei einem Ausfall unwiederbringlich verloren.
-          {!isAdmin && ' Bitte einen Admin, es zu aktivieren.'}
+          {ueberfaellig ? (
+            <>
+              postbuch.net versucht es weiter. Die Ursache steht unter Logs.
+              {!isAdmin && ' Bitte einen Admin, sich darum zu kümmern.'}
+            </>
+          ) : (
+            <>
+              Ohne aktives Backup gehen Dokumente und Daten bei einem Ausfall unwiederbringlich verloren.
+              {!isAdmin && ' Bitte einen Admin, es zu aktivieren.'}
+            </>
+          )}
         </p>
       </div>
       {isAdmin && (
         <Link to="/einstellungen?tab=backup" className="text-xs text-destructive underline underline-offset-2 whitespace-nowrap shrink-0 mt-0.5">
-          Jetzt aktivieren →
+          {ueberfaellig ? 'Backup prüfen →' : 'Jetzt aktivieren →'}
         </Link>
       )}
     </div>
@@ -805,6 +822,12 @@ export default function DashboardPage() {
           mehr gelistet – früh, bevor die ersten Dokumente fehlschlagen */}
       <AiHealthBanner />
       <AufgabenUmstellungBanner />
+
+      {/* Genaueres Modell für die lokale KI (nur Admins, abwählbar) */}
+      <LokalesModellHinweis />
+
+      {/* Treffsichereres Suchmodell im eingebauten Embedding-Dienst (nur Admins, abwählbar) */}
+      <EmbeddingModellHinweis />
 
       {/* Fehler-Warnung (Banner): Neue fehlgeschlagene Dokumente seit letztem Logs-Besuch */}
       <UpdateBanner />

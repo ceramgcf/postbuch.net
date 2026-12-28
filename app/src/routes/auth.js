@@ -13,6 +13,7 @@ import {
 import * as zweiterFaktor from '../service/zweiter-faktor.js';
 import { anmeldungErlaubt } from '../service/zugang-extern.js';
 import { appLog } from '../app-log.js';
+import { normalisiereNamen } from '../lib/kurzname.js';
 
 const router = Router();
 const ADMIN_USERNAME = 'admin';
@@ -106,11 +107,11 @@ function ausstehendeAnmeldung(art) {
 }
 
 router.post('/login', loginRateLimit, async (req, res) => {
-  const { password } = req.body;
+  const { password } = req.body ?? {};
   // Mobile Tastaturen setzen gern einen Großbuchstaben an den Anfang oder ein
   // Leerzeichen ans Ende; beides soll die Anmeldung nicht scheitern lassen.
-  const username = String(req.body.username ?? '').trim();
-  if (!username || !password) {
+  const username = normalisiereNamen(req.body?.username);
+  if (!username || !password || typeof password !== 'string') {
     return res.status(400).json({ error: 'Benutzername und Passwort erforderlich' });
   }
 

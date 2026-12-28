@@ -185,10 +185,13 @@ postbuch.net selbst an; von Hand brauchst du nur:
 
 - Eine **eigene Domain**, deren DNS bei **Cloudflare** verwaltet wird. Die
   Domain muss bei Cloudflare den Status „Aktiv“ haben.
-- **Cloudflare Zero Trust** im selben Konto: einmal im Zero-Trust-Bereich einen
-  Teamnamen wählen und den kostenlosen Tarif abschließen. Cloudflare verlangt
-  dafür ein Zahlungsmittel. Anleitung von Cloudflare:
+- **Cloudflare Zero Trust** im selben Konto. Das geht nur von Hand: im Dashboard
+  **Zero Trust** öffnen, einen Teamnamen wählen und den kostenlosen Tarif
+  (**Zero Trust Free**) abschließen, er reicht aus. Cloudflare verlangt dafür ein
+  Zahlungsmittel, belastet es aber nicht. Anleitung von Cloudflare:
   [Get started](https://developers.cloudflare.com/cloudflare-one/setup/).
+  Die Anmeldung mit Einmal-Code (**One-time PIN**) musst du dort nicht
+  hinzufügen, das erledigt postbuch.net bei der Einrichtung.
 - Ein **API-Token**, mit dem postbuch.net die Einrichtung vornimmt und später
   die Freigaben abgleicht (Anleitung von Cloudflare:
   [Create API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)):
@@ -235,7 +238,11 @@ Anmeldung per Einmal-Code, die Zugriffsregel mit den freigegebenen Adressen,
 den Tunnel und den DNS-Eintrag. Die Zugriffsregel entsteht dabei zuerst, die
 Adresse ist also nie ungeschützt erreichbar. Danach startet der Tunnel auf
 deinem Rechner. Sobald Cloudflare die Verbindung meldet, schaltet sich der
-Zugang ein; das dauert meist unter einer Minute.
+Zugang ein. Das dauert meist ein bis drei Minuten. Arbeitet dein Rechner noch
+an einem anderen Auftrag, lädt er also zum Beispiel gerade die lokale KI
+herunter, startet der Tunnel erst danach. Du kannst inzwischen im Assistenten
+weitermachen oder die Seite verlassen: Die Einrichtung läuft im Hintergrund
+weiter, nur der Rechner muss eingeschaltet bleiben.
 
 Bricht ein Schritt ab, etwa wegen einer fehlenden Berechtigung des Tokens,
 nennt die Karte den Grund. Nach der Korrektur setzt **Einrichtung fortsetzen**
@@ -284,6 +291,9 @@ noch einmal das **Adminpasswort** bestätigen.
   Cloudflare etwas nicht löschen, nennt die Karte den Grund, und **Erneut
   entfernen** versucht die übrigen Teile noch einmal. Der Token bleibt dafür
   gespeichert, bis alles entfernt ist.
+- **Vor einer Deinstallation** von postbuch.net zuerst **Entfernen** klicken.
+  Der Installer kann bei Cloudflare nichts löschen; er weist darauf hin,
+  solange der Zugang noch eingerichtet ist.
 
 Nach dem **Einspielen eines Backups** ist der Zugang von außen ausgeschaltet.
 Läuft das gesicherte System noch, schalte ihn dort zuerst ab; dann in der Karte
@@ -297,6 +307,10 @@ dürfen nicht denselben Tunnel bedienen.
   ergänzen und die Einrichtung fortsetzen.
 - **„Zero Trust ist noch nicht eingerichtet“:** im Zero-Trust-Bereich von
   Cloudflare einen Teamnamen wählen, dann fortsetzen.
+- **Cloudflare fragt nicht nach E-Mail und Einmal-Code:** Prüfe im Dashboard
+  unter **Zero Trust → Integrations → Identity providers**, ob **One-time PIN**
+  in der Liste steht. Wenn nicht, über **Add new identity provider → One-time
+  PIN** hinzufügen. postbuch.net legt den Eintrag nur bei der Einrichtung an.
 - **Kein Code per E-Mail:** Nur freigegebene Adressen bekommen einen Code.
   Schreibweise der Adresse bei der Person prüfen; Spam-Ordner ansehen.
 - **„This One-Time PIN has already been used“, obwohl du den Code gerade erst

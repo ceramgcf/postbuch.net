@@ -12,12 +12,10 @@
     <meta name="apple-mobile-web-app-title" content="postbuch.net" />
     <title>postbuch.net</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="apple-touch-icon" href="/Postbuch-Logo192.png" />
+    <!-- Deckender Hintergrund: iOS füllt durchsichtige Symbole schwarz. -->
+    <link rel="apple-touch-icon" href="/postbuch-maskable-512.png" />
     <!-- Mit Anmeldedaten: hinter Cloudflare Access braucht auch das Manifest das Access-Cookie. -->
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body class="min-h-screen bg-background text-foreground antialiased">
     <div id="root"></div>

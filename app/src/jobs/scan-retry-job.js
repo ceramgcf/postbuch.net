@@ -85,10 +85,12 @@ export async function starteVersuch(row, { manuelleErfassung = null } = {}) {
     10
   );
   enqueueDocument(
-    // fromScanner: true – dies ist ein erneuter Anlauf eines echten Scans, dessen
-    // OCR-Textebene (Tesseract) vor der KI-Analyse verworfen werden soll.
+    // Derselbe Auftrag wie beim ersten Anlauf: Herkunft, Benutzer-Hinweis und
+    // manuelle Angaben bleiben erhalten. Ohne gespeicherten Auftrag war es ein
+    // Scan, dessen OCR-Textebene vor der KI-Analyse verworfen werden soll.
     {
-      pdfBuffer, filename: row.original_filename, fromScanner: true, _retrySourceJobId: row.job_id,
+      ...(row.eingang ?? { fromScanner: true }),
+      pdfBuffer, filename: row.original_filename, _retrySourceJobId: row.job_id,
       ...(manuelleErfassung ? { manuelleErfassung } : {}),
     },
     newJobId,

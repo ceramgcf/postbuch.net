@@ -325,7 +325,7 @@ export default function TokenLogView() {
               {!loading && groups.length === 0 && (
                 <tr>
                   <td colSpan={11} className="p-0">
-                    <EmptyState icon={Coins} title="Noch keine Einträge" description="LLM-Aufrufe (Anthropic / OpenAI) erscheinen hier mit Tokens und Kosten." />
+                    <EmptyState icon={Coins} title="Noch keine Einträge" description="LLM-Aufrufe erscheinen hier mit Tokens und Kosten." />
                   </td>
                 </tr>
               )}

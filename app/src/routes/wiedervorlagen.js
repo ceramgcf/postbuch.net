@@ -1,10 +1,19 @@
 import { Router } from 'express';
 import { query } from '../db.js';
 import { uiLog } from '../log.js';
+import { leseKalendertag } from '../lib/coerce.js';
 import { offeneRechnungSql } from '../lib/rechnungs-filter.js';
 import { parsePersonenAuswahl, personenBedingung, aktenPersonenBedingung } from '../lib/personen-auswahl.js';
 
 const router = Router();
+
+router.param('id', (req, res, next, id) => {
+  // wv_id ist integer
+  if (!/^\d{1,10}$/.test(id) || Number(id) > 2147483647) {
+    return res.status(400).json({ error: 'Ungültige ID der Wiedervorlage' });
+  }
+  next();
+});
 
 // ── GET /api/wiedervorlagen — all WV (optionally filter by postid or akteid) ──
 router.get('/', async (req, res) => {
@@ -71,9 +80,10 @@ router.get('/dashboard', async (req, res) => {
 // ── GET /api/wiedervorlagen/kalender?von=YYYY-MM-DD&bis=YYYY-MM-DD — for calendar view ──
 router.get('/kalender', async (req, res) => {
   try {
-    const { von, bis } = req.query;
+    const von = leseKalendertag(req.query.von);
+    const bis = leseKalendertag(req.query.bis);
     if (!von || !bis) {
-      return res.status(400).json({ error: 'von and bis required' });
+      return res.status(400).json({ error: 'von und bis müssen gültige Daten sein (JJJJ-MM-TT)' });
     }
 
     // WV entries (including completed ones)
@@ -128,9 +138,11 @@ router.get('/kalender', async (req, res) => {
 // ── POST /api/wiedervorlagen — create new WV ──
 router.post('/', async (req, res) => {
   try {
-    const { postid, akteid, faellig_am, aktion } = req.body;
-    if (!faellig_am || !aktion) {
-      return res.status(400).json({ error: 'faellig_am und aktion sind Pflicht' });
+    const { postid, akteid, aktion } = req.body ?? {};
+    const faellig_am = leseKalendertag(req.body?.faellig_am);
+    if (!faellig_am) return res.status(400).json({ error: 'Ein gültiges Datum (JJJJ-MM-TT) ist erforderlich' });
+    if (typeof aktion !== 'string' || !aktion.trim()) {
+      return res.status(400).json({ error: 'aktion ist Pflicht' });
     }
     if ((!postid && !akteid) || (postid && akteid)) {
       return res.status(400).json({ error: 'Genau ein postid oder akteid muss angegeben werden' });
@@ -145,6 +157,10 @@ router.post('/', async (req, res) => {
     res.status(201).json(result.rows[0]);
     uiLog('CREATE', 'wiedervorlage', String(result.rows[0].wv_id), `${aktion.slice(0, 80)} fällig ${faellig_am}`);
   } catch (err) {
+    // Fremdschlüssel bzw. zu lange ID
+    if (err.code === '23503' || err.code === '22001') {
+      return res.status(404).json({ error: 'Dokument oder Akte nicht gefunden' });
+    }
     console.error('POST /api/wiedervorlagen error:', err);
     res.status(500).json({ error: 'Interner Serverfehler' });
   }
@@ -154,7 +170,15 @@ router.post('/', async (req, res) => {
 router.patch('/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { faellig_am, aktion, erledigt } = req.body;
+    const { aktion, erledigt } = req.body ?? {};
+    const faellig_am = req.body?.faellig_am === undefined ? undefined : (leseKalendertag(req.body.faellig_am) || null);
+    if (faellig_am === null) return res.status(400).json({ error: 'Ein gültiges Datum (JJJJ-MM-TT) ist erforderlich' });
+    if (aktion !== undefined && (typeof aktion !== 'string' || !aktion.trim())) {
+      return res.status(400).json({ error: 'aktion darf nicht leer sein' });
+    }
+    if (erledigt !== undefined && typeof erledigt !== 'boolean') {
+      return res.status(400).json({ error: 'erledigt muss true oder false sein' });
+    }
 
     const sets = [];
     const params = [];

@@ -76,7 +76,7 @@ export default function EingebauterEmbeddingDienst({ gewaehlt, model = null, bes
     staleTime: 30_000,
   });
   const modelle = dienstModelle.data?.modelle || [];
-  const gespeichertesModell = gewaehlt && model ? model : EINGEBAUT_MODELL;
+  const gespeichertesModell = (gewaehlt || assistent) && model ? model : EINGEBAUT_MODELL;
   const zielModell = wahl || gespeichertesModell;
   const zielEintrag = modelle.find((m) => m.model === zielModell);
   const modellWechsel = gewaehlt && zielModell !== gespeichertesModell;
@@ -91,16 +91,19 @@ export default function EingebauterEmbeddingDienst({ gewaehlt, model = null, bes
   });
   const verwenden = useMutation({
     mutationFn: async () => {
-      // Fehlt die Modelldatei, lädt der Dienst sie (202); bis zu einer
-      // Stunde lang wird die Wahl wiederholt, danach gilt sie als gescheitert.
-      const frist = Date.now() + 60 * 60 * 1000;
+      // Fehlt die Modelldatei, lädt der Dienst sie (202). Die Wahl wird
+      // wiederholt, solange der Download vorankommt, egal wie lange er dauert.
+      const STILLSTAND_MS = 30 * 60 * 1000;
+      let zuletzt = Date.now();
+      let stand = null;
       let res = await api.settings.ai.embedding.set(EINGEBAUT_ID, zielModell);
-      while (res?.vorbereitung && Date.now() < frist) {
+      while (res?.vorbereitung && Date.now() - zuletzt < STILLSTAND_MS) {
+        if (res.vorbereitung.prozent !== stand) { stand = res.vorbereitung.prozent; zuletzt = Date.now(); }
         setDownload(res.vorbereitung);
         await warte(3000);
         res = await api.settings.ai.embedding.set(EINGEBAUT_ID, zielModell);
       }
-      if (res?.vorbereitung) throw new Error('Das Modell ist nach einer Stunde noch nicht heruntergeladen. Bitte später erneut wählen.');
+      if (res?.vorbereitung) throw new Error('Der Download des Modells kommt seit einer halben Stunde nicht voran. Bitte Internetverbindung prüfen und erneut wählen.');
       return res;
     },
     onSuccess: () => { setWahl(null); dienstModelle.refetch(); onGewaehlt?.(); },
@@ -198,7 +201,7 @@ export default function EingebauterEmbeddingDienst({ gewaehlt, model = null, bes
 
   const neuBerechnen = bestand > 0
     ? ` Die ${bestand} vorhandenen Embeddings werden danach automatisch im Hintergrund neu berechnet; bis dahin findet die Suche weniger.${
-      zielModell === EINGEBAUT_MODELL ? ' Die Hilfe kommt mit fertigen Vektoren und muss nicht berechnet werden.' : ''}`
+      [EINGEBAUT_MODELL, 'voyage-4-nano'].includes(zielModell) ? ' Die Hilfe kommt mit fertigen Vektoren und muss nicht berechnet werden.' : ''}`
     : '';
 
   return (

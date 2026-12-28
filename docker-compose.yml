@@ -78,6 +78,7 @@ services:
       CADDY_HTTPS_PORT: ${CADDY_HTTPS_PORT:-443}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
       # dev-Key zur Freischaltung der Claude-Subscription (Agent SDK). Ohne gültigen
       # Key existiert die Subscription-Option weder im UI noch im Backend. Wird zur
       # Laufzeit direkt aus der ENV geprüft (subscriptionFeatureUnlocked), nicht geseedet.
@@ -183,7 +184,7 @@ services:
     build: ./embedding
     # Fester Image-Name wie bei caddy: Das Image ist release-unabhängig, der
     # Installer baut es nur, wenn es fehlt. Änderung in embedding/ → Tag hoch.
-    image: postbuch-embedding:local6
+    image: postbuch-embedding:local7
     # Eigenes Profil: Der Dienst läuft nur, wo er gewählt ist. Neue
     # Installationen schalten es ein, bestehende über Einstellungen → KI →
     # Embeddings (Host-Agent, postbuch-hostconfig.sh).
@@ -219,7 +220,7 @@ services:
     # Ohne NVIDIA-GPU läuft diese CPU-Variante; docker-compose.gpu.yml tauscht
     # das Image gegen server-cuda und reserviert die Grafikkarte. Welche Datei
     # gilt, entscheidet der Host-Agent nach CUDA-Zustimmung und GPU-Erkennung.
-    image: ghcr.io/ggml-org/llama.cpp:server-b12182@sha256:6d581c788abba2dfa23ff78dba37ea0abfc7d838c49bcc98f4be2103df9772b3
+    image: ghcr.io/ggml-org/llama.cpp:server-b13719@sha256:39d531ef01cf30b251ab62fcab590bd8476e8a47f03f371ac6b0830859759365
     profiles:
       - lokalki
     container_name: postbuch-llm

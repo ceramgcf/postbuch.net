@@ -18,7 +18,7 @@ import { ensureAblageOrdner, behandeltePersonSql } from './storage-setup.js';
 import { getActiveAdapterFor } from '../lib/storage/index.js';
 import { appLog } from '../app-log.js';
 import { cleanupLegacyDocumentFolders } from './storage-legacy-cleanup.js';
-import { istBestaetigterDateiFehlt, markiereDateiFehlend } from './storage-missing.js';
+import { istBestaetigterDateiFehlt, loeseFehlendeOderHalte } from './storage-missing.js';
 import { fuerJedesBegrenzt } from '../lib/parallel.js';
 
 // ── Alle Dokumente aus der DB in ihre richtigen Ordner verschieben ───────────
@@ -49,7 +49,9 @@ export function istUmzugAktiv() {
  * @param {{signal?: AbortSignal}} [opts]  Ein abgebrochenes Signal beendet den
  *   Lauf vor dem nächsten Dokument; die gerade bewegten (höchstens
  *   UMZUG_PARALLEL) werden noch fertig verschoben. Ein abgebrochener Lauf räumt keine Ordner auf.
- * @returns {{ moved: number, skipped: number, errors: number, abgebrochen?: boolean }}
+ * @returns {{ moved: number, skipped: number, errors: number, zurueckgehalten: number, abgebrochen?: boolean }}
+ *   zurueckgehalten: nicht gefundene Dateien, deren Verknüpfung bestehen bleibt,
+ *   weil die Ablage falsch eingebunden wirkt (siehe loeseFehlendeOderHalte).
  */
 export async function relocateAllDocuments(onProgress, opts = {}) {
   if (_laufAktiv) {
@@ -59,6 +61,13 @@ export async function relocateAllDocuments(onProgress, opts = {}) {
   }
   _laufAktiv = true;
   try {
+    // Dynamisch, weil storage-migration.js dieses Modul importiert.
+    const { istSpeicherumzugAktiv } = await import('./storage-migration.js');
+    if (istSpeicherumzugAktiv()) {
+      const err = new Error('Es läuft gerade ein Umzug zwischen zwei Speichern – bitte warten, bis er abgeschlossen ist.');
+      err.statusCode = 409;
+      throw err;
+    }
     return await relocateAllDocumentsImpl(onProgress, opts.signal);
   } finally {
     _laufAktiv = false;
@@ -101,6 +110,8 @@ async function relocateAllDocumentsImpl(onProgress, signal) {
   // dort nur die Gesamtzahl ("Dokumentumzug mit 1 Fehler(n) beendet"), ohne
   // dass erkennbar war, WELCHES Dokument betroffen ist.
   const fehlerListe = [];
+  const fehlend = [];
+  let gefunden = 0;
 
   // Ordnerketten, die in diesem Lauf bereits erzwungen neu aufgelöst wurden.
   // Gecachte IDs können nach einem Wurzelordner-Wechsel noch auf den alten Ort
@@ -148,7 +159,16 @@ async function relocateAllDocumentsImpl(onProgress, signal) {
     }
 
     try {
-      const meta = await storage.getMeta(row.storage_id);
+      let meta;
+      try {
+        meta = await storage.getMeta(row.storage_id);
+      } catch (err) {
+        // Nur hier steht ein 404 für die Datei selbst; beim Verschieben kann
+        // er auch vom Zielordner stammen.
+        if (istBestaetigterDateiFehlt(err)) fehlend.push(row.postid);
+        throw err;
+      }
+      gefunden++;
 
       // Bereits im richtigen Ordner → überspringen
       if (meta.parentId === targetFolderId) {
@@ -162,9 +182,6 @@ async function relocateAllDocumentsImpl(onProgress, signal) {
         `${row.postid} "${meta.name}" → ${row.lebensbereich}/${row.dokumentart} verschoben`);
     } catch (err) {
       errors++;
-      if (istBestaetigterDateiFehlt(err)) {
-        await markiereDateiFehlend(row.postid, 'relocate');
-      }
       fehlerListe.push({
         postid: row.postid,
         filename: row.storage_filename || null,
@@ -185,11 +202,12 @@ async function relocateAllDocumentsImpl(onProgress, signal) {
     appLog('ERROR', 'relocate', `${listenRow.postid} Fehler: ${err.message}`);
   }), { signal });
   const abgebrochen = !!signal?.aborted && schritt < total;
+  const zurueckgehalten = await loeseFehlendeOderHalte(fehlend, gefunden, 'relocate');
 
   if (abgebrochen) {
     appLog('INFO', 'relocate',
       `Umzug abgebrochen nach ${schritt} von ${total} Dokumenten — verschoben: ${moved}, Fehler: ${errors}`);
-    return { moved, skipped, unresolved, errors, legacyCleanup: null, fehlerListe, abgebrochen: true };
+    return { moved, skipped, unresolved, errors, zurueckgehalten, legacyCleanup: null, fehlerListe, abgebrochen: true };
   }
 
   appLog('INFO', 'relocate',
@@ -208,5 +226,5 @@ async function relocateAllDocumentsImpl(onProgress, signal) {
       `Legacy-Ordner bleiben unangetastet: errors=${errors}, ungelöste Ziele=${unresolved}`);
   }
 
-  return { moved, skipped, unresolved, errors, legacyCleanup, fehlerListe };
+  return { moved, skipped, unresolved, errors, zurueckgehalten, legacyCleanup, fehlerListe };
 }

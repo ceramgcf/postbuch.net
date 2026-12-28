@@ -41,6 +41,7 @@ import { loadDynamicSettings } from '../config.js';
 import { appLog } from '../app-log.js';
 import { buildCostMap, calculateCost, logLlmCall, getProvider } from './llm.js';
 import { fetchOpenAIEmbedding } from './llm/providers/openai.js';
+import { schluesselFehlt } from './llm/registry.js';
 import { mitRessource, kiRessource, PRIO } from './ressourcen.js';
 
 /** Speicherbreite der halfvec-Spalten. Siehe Header. */
@@ -162,8 +163,8 @@ export async function embedText(inputText, settings = null, meta = null) {
     console.warn(`[embedding] Provider "${cfg.providerId}" nicht konfiguriert, Embedding übersprungen`);
     return null;
   }
-  // Der Built-in OpenAI braucht zwingend einen Key; lokale Provider laufen ohne.
-  if (provider.id === 'openai' && (!provider.apiKey || provider.apiKey === 'sk-...')) return null;
+  // Die Cloud-Anbieter brauchen zwingend einen Key; lokale Provider laufen ohne.
+  if (schluesselFehlt(provider)) return null;
   if (!inputText || !String(inputText).trim()) return null;
 
   const t0 = Date.now();
@@ -227,6 +228,9 @@ export async function embedText(inputText, settings = null, meta = null) {
 }
 
 const MAX_KUERZUNGEN = 4;
+// Mengen- und Kontingentgrenzen des Anbieters („exceeded your current quota“)
+// haben nichts mit der Textlänge zu tun: Kürzen würde nur den Vektor verschlechtern.
+const MENGENGRENZE = /\b429\b|rate.?limit|quota|too many requests|tokens per (min|day)|\b[TR]PM\b|billing|insufficient/i;
 const ZU_LANG = /too (large|long)|maximum context|context (length|window)|exceed|token limit|input length|max(imum)?[ _-]?(input|tokens?)|batch size/i;
 
 /**
@@ -240,7 +244,7 @@ const ZU_LANG = /too (large|long)|maximum context|context (length|window)|exceed
  */
 export function gekuerzterEmbeddingText(text, err) {
   const meldung = String(err?.message || '');
-  if (!ZU_LANG.test(meldung) || text.length < 200) return null;
+  if (MENGENGRENZE.test(meldung) || !ZU_LANG.test(meldung) || text.length < 200) return null;
   // Nur Tokenzahlen, keine HTTP-Statuscodes aus derselben Meldung.
   const zahlen = [...meldung.matchAll(/(\d+)\s*tokens?|(?:size|length|limit)\D{0,12}(\d+)/gi)]
     .map((m) => Number(m[1] ?? m[2])).filter((n) => n >= 64);

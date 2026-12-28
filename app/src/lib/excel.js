@@ -6,6 +6,7 @@
  */
 
 import ExcelJS from 'exceljs';
+import { heuteISO } from './datum.js';
 
 const EURO = '#,##0.00 "€"';
 
@@ -51,7 +52,7 @@ export function neueMappe() {
 
 /** Schickt eine fertige Mappe als Download `<name>_<Datum>.xlsx`. */
 export function sendeExcel(res, buf, name) {
-  const datum = new Date().toISOString().slice(0, 10);
+  const datum = heuteISO();
   res.set({
     'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'Content-Disposition': `attachment; filename="${name}_${datum}.xlsx"`,

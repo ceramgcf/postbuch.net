@@ -5,16 +5,16 @@
  * geprüft, ob `push_reminder_hour` mit der aktuellen Berlin-Stunde übereinstimmt.
  * Trifft das zu, werden zwei unabhängige Erinnerungen erwogen:
  *
- *   1. Wiedervorlagen: alle nicht-erledigten WV mit faellig_am <= heute,
- *      die heute noch nicht benachrichtigt wurden — IMMER am Tag der WV
- *      (kein Offset). Voraussetzung: push_wiedervorlage = true.
- *   2. Zahlungs-Fälligkeiten: Rechnungen, deren faelligkeit innerhalb von
- *      push_payment_offset_days liegt. Voraussetzung: push_payment = true.
- *      Pro (postid, offset_days, heute) wird höchstens 1 Push gesendet.
+ *   1. Wiedervorlagen: alle nicht-erledigten WV mit faellig_am <= heute, also
+ *      ab dem Tag der WV jeden Tag (kein Offset). Voraussetzung:
+ *      push_wiedervorlage = true.
+ *   2. Zahlungs-Fälligkeiten: offene Rechnungen, die innerhalb von
+ *      push_payment_offset_days fällig werden oder überfällig sind.
+ *      Voraussetzung: push_payment = true.
  *
- * Marker:
- *   - wiedervorlage.push_notified_on = date  → Tag des letzten Pushes
- *   - _payment_push_log              → PK (postid, offset_days, notified_on)
+ * Marker: _push_erinnerung_log, PK (empfaenger, kategorie, tag). Er wird je
+ * Empfänger und erst nach mindestens einem zugestellten Push gesetzt; pro Tag
+ * und Kategorie bekommt jeder Empfänger höchstens eine Erinnerung.
  *
  * Steuerung über _settings.reminder_enabled (default true).
  * Cron-Ausdruck: stündlich um Minute 0.
@@ -25,6 +25,8 @@ import { loadDynamicSettings } from '../config.js';
 import { sendPushToAllUsers, PUSH_CATEGORIES } from '../lib/webpush.js';
 import { appLog } from '../app-log.js';
 import { offenerBetragSql, offeneRechnungSql } from '../lib/rechnungs-filter.js';
+import { heuteISO } from '../lib/datum.js';
+import { wiedervorlagenText, zahlungenText } from '../lib/erinnerungstexte.js';
 
 const REMINDER_CRON = '0 * * * *';  // jede Stunde zur Minute 0 (Europe/Berlin)
 const DEFAULT_OFFSET = 3;
@@ -32,14 +34,6 @@ const DEFAULT_REMINDER_HOUR = 9;
 
 let _cronJob = null;
 let _running = false;
-
-// Kalendertag in Europe/Berlin – wie Cron und DB-Session. toISOString() läge
-// zwischen Mitternacht und 1 bzw. 2 Uhr noch auf dem UTC-Vortag.
-function todayISO() {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
-}
 
 function appUrl(settings, path) {
   const host = (settings?.app_host || '').replace(/\/$/, '');
@@ -99,7 +93,8 @@ async function adminRecipientForCategory(category, currentHour) {
 /**
  * Liefert Liste {username, offset?} aller Nutzer, deren push_reminder_hour mit
  * der angegebenen Stunde übereinstimmt UND die für die gegebene Kategorie
- * (wiedervorlage|payment) empfänglich sind.
+ * (wiedervorlage|payment) empfänglich sind. Konten mit eingeschränktem
+ * Lesebereich bekommen keine Pushes (lib/webpush.js) und zählen hier nicht mit.
  */
 async function fetchRecipients(category, currentHour) {
   const catColumn = `push_${category}`;
@@ -109,6 +104,7 @@ async function fetchRecipients(category, currentHour) {
        FROM postbuch.mensch
       WHERE notification_push = true
         AND loginfaehig = true AND aktiv = true
+        AND lesebereich = 'alle'
         AND ${catColumn} = true
         AND push_reminder_hour = $1
         AND webpush_subscriptions IS NOT NULL
@@ -126,12 +122,32 @@ async function fetchRecipients(category, currentHour) {
   return out;
 }
 
+// ── Marker je Empfänger und Tag ─────────────────────────────────────────────
+
+/** Empfänger ohne die, die heute für diese Kategorie schon einen Push bekamen. */
+async function ohneHeuteErinnerte(recipients, kategorie) {
+  if (recipients.length === 0) return recipients;
+  const r = await query(
+    `SELECT empfaenger FROM postbuch._push_erinnerung_log
+      WHERE kategorie = $1 AND tag = CURRENT_DATE AND empfaenger = ANY($2::text[])`,
+    [kategorie, recipients.map((x) => x.username)],
+  );
+  const erinnert = new Set(r.rows.map((x) => x.empfaenger));
+  return recipients.filter((x) => !erinnert.has(x.username));
+}
+
+async function merkeErinnert(username, kategorie) {
+  await query(
+    `INSERT INTO postbuch._push_erinnerung_log (empfaenger, kategorie, tag)
+     VALUES ($1, $2, CURRENT_DATE)
+     ON CONFLICT (empfaenger, kategorie, tag) DO NOTHING`,
+    [username, kategorie],
+  );
+}
+
 // ── Wiedervorlagen ──────────────────────────────────────────────────────────
 
-/**
- * Sammelt alle fälligen WV (faellig_am <= heute, nicht erledigt) die heute noch
- * nicht benachrichtigt wurden.
- */
+/** Sammelt alle fälligen WV (faellig_am <= heute, nicht erledigt). */
 async function fetchDueWiedervorlagen() {
   const result = await query(
     `SELECT w.wv_id,
@@ -146,39 +162,21 @@ async function fetchDueWiedervorlagen() {
        LEFT JOIN postbuch.akte     a ON a.akteid = w.akteid
       WHERE w.erledigt = false
         AND w.faellig_am <= CURRENT_DATE
-        AND (w.push_notified_on IS NULL OR w.push_notified_on < CURRENT_DATE)
       ORDER BY w.faellig_am ASC, w.wv_id ASC`,
   );
   return result.rows;
 }
 
 async function runWiedervorlagenReminder(settings, hour) {
-  const recipients = await fetchRecipients('wiedervorlage', hour);
+  const recipients = await ohneHeuteErinnerte(await fetchRecipients('wiedervorlage', hour), 'wiedervorlage');
   if (recipients.length === 0) return { recipients: 0, sent: 0, hour };
 
   const rows = await fetchDueWiedervorlagen();
   if (rows.length === 0) return { recipients: recipients.length, sent: 0, hour };
 
-  const today = todayISO();
-
-  // Push-Inhalt vorbereiten (identisch für alle Empfänger an diesem Tag).
-  let title, body, url;
-  if (rows.length === 1) {
-    const w = rows[0];
-    const ref = w.postid || w.akteid;
-    const refBetreff = w.post_betreff || w.akte_betreff || '';
-    const isOverdue = new Date(w.faellig_am) < new Date(today);
-    title = isOverdue ? '⏰ Wiedervorlage überfällig' : '⏰ Wiedervorlage fällig';
-    body = `${w.aktion.slice(0, 80)}${refBetreff ? ' · ' + refBetreff.slice(0, 50) : ''} (${ref})`;
-    url  = appUrl(settings, '/wiedervorlagen');
-  } else {
-    const overdueCount = rows.filter((r) => new Date(r.faellig_am) < new Date(today)).length;
-    title = `⏰ ${rows.length} Wiedervorlagen fällig`;
-    body  = overdueCount > 0
-      ? `Davon ${overdueCount} überfällig — bitte erledigen oder verschieben`
-      : 'Heute zu erledigen';
-    url   = appUrl(settings, '/wiedervorlagen');
-  }
+  const today = heuteISO();
+  const { title, body } = wiedervorlagenText(rows, today);
+  const url = appUrl(settings, '/analyse/wiedervorlagen');
 
   let totalSent = 0;
   for (const r of recipients) {
@@ -187,14 +185,8 @@ async function runWiedervorlagenReminder(settings, hour) {
       { category: 'wiedervorlage', onlyUsername: r.username },
     );
     totalSent += sent;
+    if (sent > 0) await merkeErinnert(r.username, 'wiedervorlage');
   }
-
-  // Marker auf heute setzen (gesendete WV).
-  const ids = rows.map((r) => r.wv_id);
-  await query(
-    `UPDATE postbuch.wiedervorlage SET push_notified_on = CURRENT_DATE WHERE wv_id = ANY($1::int[])`,
-    [ids],
-  );
 
   appLog('INFO', 'reminder-job', `Wiedervorlagen-Erinnerung (Stunde ${hour}): ${rows.length} fällige WV, ${recipients.length} Empfänger, ${totalSent} Push(es) gesendet`);
   return { recipients: recipients.length, count: rows.length, sent: totalSent, hour };
@@ -203,106 +195,57 @@ async function runWiedervorlagenReminder(settings, hour) {
 // ── Zahlungsfälligkeiten ────────────────────────────────────────────────────
 
 /**
- * Sammelt offene Rechnungen (arzt + handwerker + generisch), deren faelligkeit
- * im Fenster [today, today + offsetDays] liegt UND deren bezahlt_am IS NULL ist.
- * Nur solche, für die heute noch kein Push für genau diesen offset gesendet wurde.
+ * Sammelt offene Rechnungen (arzt + handwerker + generisch), die überfällig
+ * sind oder bis today + offsetDays fällig werden. Archivierte Dokumente bleiben
+ * außen vor, damit die Meldung zur Seite „Unbezahlt“ passt.
  */
-async function fetchUpcomingDueInvoices(offsetDays) {
+async function fetchDueInvoices(offsetDays) {
+  const teil = (tabelle) => `
+     SELECT r.postid,
+            r.faelligkeit,
+            p.betreff,
+            ${offenerBetragSql('r')} AS offen
+       FROM postbuch.${tabelle} r
+       JOIN postbuch.postbuch p ON p.postid = r.postid
+      WHERE ${offeneRechnungSql('r')}
+        AND p.historisch = false
+        AND r.faelligkeit <= CURRENT_DATE + $1::int`;
   const result = await query(
-    `WITH cand AS (
-       SELECT ar.postid,
-              ar.faelligkeit,
-              p.betreff,
-              ${offenerBetragSql('ar')} AS gesamtbetrag,
-              'arztrechnung'::text AS typ
-         FROM postbuch.arztrechnung ar
-         JOIN postbuch.postbuch p ON p.postid = ar.postid
-        WHERE ${offeneRechnungSql('ar')}
-          AND ar.faelligkeit IS NOT NULL
-          AND ar.faelligkeit BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1::int * INTERVAL '1 day')
-       UNION ALL
-       SELECT hr.postid,
-              hr.faelligkeit,
-              p.betreff,
-              ${offenerBetragSql('hr')} AS gesamtbetrag,
-              'handwerkerrechnung'
-         FROM postbuch.handwerkerrechnung hr
-         JOIN postbuch.postbuch p ON p.postid = hr.postid
-        WHERE ${offeneRechnungSql('hr')}
-          AND hr.faelligkeit IS NOT NULL
-          AND hr.faelligkeit BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1::int * INTERVAL '1 day')
-       UNION ALL
-       SELECT gr.postid,
-              gr.faelligkeit,
-              p.betreff,
-              ${offenerBetragSql('gr')} AS gesamtbetrag,
-              'rechnung'
-         FROM postbuch.generische_rechnung gr
-         JOIN postbuch.postbuch p ON p.postid = gr.postid
-        WHERE ${offeneRechnungSql('gr')}
-          AND gr.faelligkeit IS NOT NULL
-          AND gr.faelligkeit BETWEEN CURRENT_DATE AND CURRENT_DATE + ($1::int * INTERVAL '1 day')
-     )
-     SELECT c.* FROM cand c
-       LEFT JOIN postbuch._payment_push_log l
-         ON l.postid = c.postid
-        AND l.offset_days = $1::int
-        AND l.notified_on = CURRENT_DATE
-      WHERE l.postid IS NULL
-      ORDER BY c.faelligkeit ASC, c.postid ASC`,
+    `${['arztrechnung', 'handwerkerrechnung', 'generische_rechnung'].map(teil).join('\n     UNION ALL')}
+      ORDER BY faelligkeit ASC, postid ASC`,
     [offsetDays],
   );
   return result.rows;
 }
 
 async function runPaymentReminder(settings, hour) {
-  const recipients = await fetchRecipients('payment', hour);
+  const recipients = await ohneHeuteErinnerte(await fetchRecipients('payment', hour), 'payment');
   if (recipients.length === 0) return { recipients: 0, sent: 0, hour };
 
   // Pro distinct offset einmal die Kandidaten sammeln und cachen.
   const cache = new Map();
   async function rowsForOffset(offset) {
-    if (!cache.has(offset)) cache.set(offset, await fetchUpcomingDueInvoices(offset));
+    if (!cache.has(offset)) cache.set(offset, await fetchDueInvoices(offset));
     return cache.get(offset);
   }
 
   let totalSent = 0;
-  const today = todayISO();
+  const today = heuteISO();
   for (const r of recipients) {
     const rows = await rowsForOffset(r.offset);
     if (rows.length === 0) continue;
 
-    let title, body;
-    if (rows.length === 1) {
-      const inv = rows[0];
-      title = '💶 Zahlung fällig';
-      body  = `${inv.betreff || inv.postid} · ${inv.gesamtbetrag}€ · ${inv.faelligkeit}`;
-    } else {
-      const sum = rows.reduce((acc, x) => acc + Number(x.gesamtbetrag || 0), 0);
-      title = `💶 ${rows.length} Rechnungen fällig`;
-      body  = `Insgesamt ${sum.toFixed(2)}€ in den nächsten ${r.offset} Tag(en)`;
-    }
-
     const { sent } = await sendPushToAllUsers(
       {
-        title,
-        body,
+        ...zahlungenText(rows, today, r.offset),
         tag: `pay-${r.offset}-${today}`,
-        url: appUrl(settings, '/unbezahlt'),
+        url: appUrl(settings, '/analyse/unbezahlt'),
         requireInteraction: false,
       },
       { category: 'payment', onlyUsername: r.username },
     );
     totalSent += sent;
-
-    for (const inv of rows) {
-      await query(
-        `INSERT INTO postbuch._payment_push_log (postid, typ, offset_days, notified_on)
-         VALUES ($1, $2, $3, CURRENT_DATE)
-         ON CONFLICT (postid, offset_days, notified_on) DO NOTHING`,
-        [inv.postid, inv.typ, r.offset],
-      );
-    }
+    if (sent > 0) await merkeErinnert(r.username, 'payment');
   }
 
   appLog('INFO', 'reminder-job', `Zahlungs-Erinnerung (Stunde ${hour}): ${recipients.length} Empfänger, ${totalSent} Push(es) gesendet`);
@@ -375,6 +318,8 @@ async function runOnce(hour = currentBerlinHour()) {
       appLog('ERROR', 'reminder-job', `OneDrive-Secret-Erinnerung fehlgeschlagen: ${e.message}`);
       return null;
     });
+    await query('DELETE FROM postbuch._push_erinnerung_log WHERE tag < CURRENT_DATE - 30')
+      .catch((e) => console.error('[reminder-job] Aufräumen der Marker fehlgeschlagen:', e.message));
     return { wiedervorlagen: wv, payment: pay, onedriveSecret };
   } finally {
     _running = false;

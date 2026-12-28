@@ -49,7 +49,7 @@ export function MobilKopfleiste({ onMenue }) {
       <div className="flex flex-wrap items-center gap-x-1.5 px-safe">
         <button
           type="button" onClick={onMenue} aria-label="Menü öffnen"
-          className="relative -ml-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-foreground active:bg-primary/10"
+          className="relative ml-kopfknopf flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-foreground active:bg-primary/10"
         >
           <Menu className="h-6 w-6" />
           {activeTasks.length > 0 && (
@@ -166,7 +166,7 @@ export function MobilMenue({ offen, onSchliessen }) {
       <div className="box-content flex h-14 shrink-0 items-center gap-x-1.5 px-safe border-b border-border/60">
         <button
           type="button" onClick={onSchliessen} aria-label="Menü schließen"
-          className="-ml-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl active:bg-primary/10"
+          className="ml-kopfknopf flex h-11 w-11 shrink-0 items-center justify-center rounded-xl active:bg-primary/10"
         >
           <X className="h-6 w-6" />
         </button>

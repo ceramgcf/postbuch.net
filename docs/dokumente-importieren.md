@@ -383,6 +383,12 @@ Beidseitig entfernt (typische unbedruckte Rückseite); bei Vorderseite und
 Flachbett Mehrseitig bleibt jede gescannte Seite erhalten, da du sie dort
 bewusst selbst ausgelöst hast.
 
+Ist die App gerade nicht erreichbar, bleibt der Scan liegen und wird mit
+wachsenden Pausen von höchstens zehn Minuten erneut übergeben. Scheitert die
+Texterkennung dreimal oder lehnt die App die Datei ab (etwa über 50 MB), legt
+postbuch.net den Scan beiseite, siehe
+[Ein Scan kommt nicht an](betrieb-troubleshooting.md#häufige-fehlerbilder).
+
 ### Dokumentenstapel aus dem Einzug
 
 Mit der Quelle **Dokumentenstapel aus dem Einzug** legst du mehrere Dokumente auf einmal
@@ -403,7 +409,8 @@ einen Einzug hat.
   ab, die offenen zuerst im Eingang zu prüfen. Kommt ein Dokumentenstapel über den
   [Scan-Webhook](#weg-5-scan-webhook-im-eigenen-netz) und ist kein Platz
   mehr, wird aus jedem Blatt ein eigenes Dokument.
-- Kommt es mitten im Stapel zu einem **Papierstau**, werden die bereits
+- Kommt es mitten im Stapel zu einem **Papierstau** oder liefert der Einzug drei
+  Minuten lang keine neue Seite, werden die bereits
   eingelesenen Blätter trotzdem als Dokumentenstapel übernommen. Die übrigen Blätter
   scannst du als neuen Stapel.
 
@@ -535,10 +542,10 @@ Ist kein KI-Dienst erreichbar, wartet der Job und versucht es nach 1, 10 und
 | 3     | **Duplikatprüfung** über Embedding-Ähnlichkeit                                                                   |
 | 4     | Duplikat-Handling, falls nötig                                                                                   |
 | 5     | Dateiablage in den Zielordner, Umbenennung                                                                            |
-| 6     | PWA-/Browser-Push und, falls bewusst eingerichtet, experimentelles Discord                                       |
-| 7     | PDF-Rotation korrigieren                                                                                         |
-| 8     | Datenbank-Einträge inkl. Embedding                                                                               |
-| 9     | PDF-Cache (das Embedding wurde bereits in Phase 8 gespeichert)                                                   |
+| 6     | PDF-Rotation korrigieren                                                                                         |
+| 7     | Datenbank-Einträge inkl. Embedding                                                                               |
+| 8     | PWA-/Browser-Push und, falls bewusst eingerichtet, experimentelles Discord                                       |
+| 9     | PDF-Cache (das Embedding wurde bereits in Phase 7 gespeichert)                                                   |
 
 Den Fortschritt siehst du live im Navigationpunkt `Logs → Jobs`. Die Seite darf
 man verlassen. Bei einem laufenden oder wartenden Eingang führt
@@ -698,7 +705,8 @@ ausgeschöpften Wiederholungen gibt es drei Aktionen:
 
 Ein Scan, dessen Upload in die Ablage gescheitert ist, wartet zunächst auf
 seinen nächsten automatischen Versuch (zuerst nach 30 Minuten, danach in
-wachsenden Abständen). Ist die Ablage schon vorher wieder erreichbar – etwa
+wachsenden Abständen). Ein Hinweis an die KI und die übrigen Angaben zum
+Eingang bleiben dabei erhalten. Ist die Ablage schon vorher wieder erreichbar – etwa
 nach einer erneuten Anmeldung bei OneDrive –, lädt **Jetzt erneut versuchen**
 ihn sofort hoch. Der Knopf zählt als einer der Versuche.
 

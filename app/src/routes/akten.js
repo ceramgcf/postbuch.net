@@ -3,7 +3,10 @@ import { query } from '../db.js';
 import { uiLog } from '../log.js';
 import { loadDynamicSettings } from '../config.js';
 import { callLLM, resolveKlassenModell, parseJsonFromText, providerForRef } from '../lib/llm.js';
-import { runAkteOp, getAkteEmbeddingQueue, AkteServiceError } from '../service/akten-service.js';
+import { brauchtSchluessel } from '../lib/llm/registry.js';
+import {
+  runAkteOp, getAkteEmbeddingQueue, AkteServiceError, withTransaction, ladeWiedervorlagen,
+} from '../service/akten-service.js';
 import { ohneSuchspalten } from '../lib/suchspalten.js';
 
 const router = Router();
@@ -208,6 +211,7 @@ router.get('/:akteid/snapshot', async (req, res) => {
     res.json({
       akte: ohneSuchspalten(akteResult.rows[0]),
       dokumente: dokResult.rows,
+      wiedervorlagen: await ladeWiedervorlagen(akteid),
     });
   } catch (err) {
     console.error('GET /api/akten/:akteid/snapshot error:', err);
@@ -218,11 +222,13 @@ router.get('/:akteid/snapshot', async (req, res) => {
 // POST /api/akten/restore — Restore a deleted akte from snapshot (for undo)
 router.post('/restore', async (req, res) => {
   try {
-    const { akte, dokumente } = req.body;
+    const { akte, dokumente, wiedervorlagen } = req.body;
     if (!akte || !akte.akteid) {
       return res.status(400).json({ error: 'Ungültige Snapshot-Daten' });
     }
-    const { result } = await runAkteOp({ type: 'restore_akte', snapshot: { akte, dokumente } });
+    const { result } = await withTransaction((db) => runAkteOp(
+      { type: 'restore_akte', snapshot: { akte, dokumente, wiedervorlagen } }, db,
+    ));
     res.json({ success: true, akteid: result.akteid });
   } catch (err) {
     sendServiceError(res, err, 'POST /api/akten/restore');
@@ -360,8 +366,7 @@ router.post('/:akteid/ki-vorschlag', async (req, res) => {
     }
     // Lokale Provider (Ollama/LM Studio) laufen ohne Auth — nur Cloud-Ziele
     // brauchen zwingend einen Key.
-    const brauchtKey = ['anthropic', 'bedrock', 'subscription'].includes(kiProv.typ) || kiProv.id === 'openai';
-    if (brauchtKey && !kiProv.apiKey
+    if (brauchtSchluessel(kiProv) && !kiProv.apiKey
         && !(kiProv.typ === 'anthropic' && settings.llm_claude_subscription_enabled === true && settings.llm_claude_oauth_token)) {
       return res.status(503).json({ error: `Kein API-Key für Provider "${kiProv.label}" konfiguriert` });
     }
@@ -506,9 +511,9 @@ router.get('/semantic-for-doc/:postid', async (req, res) => {
              ROUND((1 - (a.embedding <=> p.embedding))::numeric, 3) AS similarity
       FROM akte a
       CROSS JOIN (
-        SELECT embedding FROM postbuch WHERE postid = $1 AND embedding IS NOT NULL
+        SELECT embedding, embedding_signature FROM postbuch WHERE postid = $1 AND embedding IS NOT NULL
       ) p
-      WHERE a.embedding IS NOT NULL
+      WHERE a.embedding IS NOT NULL AND a.embedding_signature = p.embedding_signature
         AND NOT EXISTS (
           SELECT 1 FROM akte_dokument ad
           WHERE ad.akteid = a.akteid AND ad.postid = $1

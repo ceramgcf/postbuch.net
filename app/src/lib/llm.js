@@ -26,9 +26,9 @@ import {
 import { countPdfPages, stripTextLayer, extractTextLayer, renderPdfToImages, istScanMitOcrEbene, RASTER_MAX_SEITEN } from './pdf.js';
 import { activeCacheTier, touchCacheMode } from './cache-mode.js';
 import { subscriptionFeatureUnlocked, callClaudeSubscription, isInsideAgentSubprocess } from './claude-subscription.js';
-import { getProvider, listProviders, BUILTIN_PROVIDER_IDS, kannPdfEmpfangen, permanentError, KEINE_CAPS, clampMaxTokens, MAX_TOKENS_NOTFALL, MAX_TOKENS_OHNE_GRENZE, grenzeAusAblehnung, istMaxTokensAblehnung } from './llm/registry.js';
+import { getProvider, listProviders, BUILTIN_PROVIDER_IDS, kannPdfEmpfangen, permanentError, KEINE_CAPS, clampMaxTokens, MAX_TOKENS_NOTFALL, MAX_TOKENS_OHNE_GRENZE, grenzeAusAblehnung, istMaxTokensAblehnung, LOKAL_ID, modellAnzeigename } from './llm/registry.js';
 import { dokumentTextImBudget, rasterSeitenImBudget, istKontextUeberlauf, TOKENS_PRO_RASTERSEITE } from './llm/kontext-budget.js';
-import { TIMEOUT_COMPLETION_MS, TIMEOUT_COMPLETION_LANG_MS } from './net-guard.js';
+import { TIMEOUT_COMPLETION_MS, TIMEOUT_COMPLETION_LANG_MS, TIMEOUT_LOKALE_KI_MS } from './net-guard.js';
 import { callAnthropic, buildAnthropicUserContent } from './llm/providers/anthropic.js';
 import { callBedrock, getBedrockClient } from './llm/providers/bedrock.js';
 import { callOpenAI } from './llm/providers/openai.js';
@@ -168,6 +168,9 @@ export async function logLlmCall({
   correlationId = null,
 }) {
   try {
+    // Die lokale KI heißt intern immer gleich; festgehalten wird das Modell,
+    // das jetzt läuft, sonst wäre es nach einem Wechsel nicht mehr zu erkennen.
+    if (provider === LOKAL_ID) model = modellAnzeigename(model, await loadDynamicSettings());
     await pool.query(
       `INSERT INTO llm_call_log
          (username, kategorie, provider, model,
@@ -216,6 +219,18 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 // jobId (z. B. Aufrufe außerhalb der Job-Pipeline) verhält sich das wie
 // ein normales sleep().
 const CANCEL_POLL_MS = 5000;
+// Beim Modellwechsel und bei einem Update startet die lokale KI neu. Einzel-
+// lesungen warten darauf, statt das Dokument ohne ihr Ergebnis abzuschließen.
+const LOKALE_KI_WARTEZEIT_MS = 15 * 60 * 1000;
+const LOKALE_KI_POLL_MS = 20 * 1000;
+
+/** Startet die lokale KI gerade neu oder lädt sie noch? Zeitüberschreitungen zählen nicht. */
+export function istLokaleKiWeg(ref, err) {
+  if (ref?.providerId !== LOKAL_ID) return false;
+  return err?.keineVerbindung === true || err?.status === 503
+    || /terminated|other side closed|ECONNRESET/.test(`${err?.message || ''} ${err?.cause?.message || ''}`);
+}
+
 async function cancellableSleep(ms, jobId) {
   let waited = 0;
   while (waited < ms) {
@@ -438,7 +453,8 @@ async function callModel(ref, prompt, opts, ctx, meta = null) {
   const maxTokens = clampMaxTokens(maxTokensWunsch, provider);
   // Eine unbegrenzte Antwort braucht ohne Streaming mehr Zeit als ein kurzer
   // Aufruf; die Verbindung soll nicht vor dem Modell aufgeben.
-  const timeoutMs = Number.isFinite(maxTokensWunsch) ? TIMEOUT_COMPLETION_MS : TIMEOUT_COMPLETION_LANG_MS;
+  const timeoutMs = provider.id === LOKAL_ID ? TIMEOUT_LOKALE_KI_MS
+    : Number.isFinite(maxTokensWunsch) ? TIMEOUT_COMPLETION_MS : TIMEOUT_COMPLETION_LANG_MS;
   const callOpts = { pdf, pdfs, bilder, system, maxTokens, cacheSystem, jsonMode, jsonSchema, zweck, timeoutMs };
   // Tatsächlich gesendeter Wert: Anthropic und Bedrock verlangen das Feld und
   // bekommen ohne Grenze MAX_TOKENS_OHNE_GRENZE, alle anderen lassen es weg.
@@ -446,6 +462,13 @@ async function callModel(ref, prompt, opts, ctx, meta = null) {
   // Jeder Versuch nimmt optional einen abweichenden max_tokens-Wert entgegen,
   // damit der Rückfallversuch denselben Provider erneut fahren kann.
   const optsMit = (mt) => (mt ? { ...callOpts, maxTokens: mt } : callOpts);
+
+  // Verhalten in der Warteschlange vor dem KI-Server bzw. vor dem Abo.
+  const warten = {
+    prio: Number.isInteger(m.prio) ? m.prio : prioFuerKategorie(m.kategorie),
+    abgebrochen: m.correlationId ? () => tracker.isCancelled(m.correlationId) : undefined,
+    abbruchFehler: () => new tracker.CancellationError(),
+  };
 
   // Pro Modell eine kleine Versuchsliste („Rails"): Bei Anthropic-Modellen zuerst
   // übers Abo (gratis/pauschal), bei Fehler SEITWÄRTS dasselbe Modell über die
@@ -465,7 +488,7 @@ async function callModel(ref, prompt, opts, ctx, meta = null) {
     if (keys?.subscriptionEnabled && keys?.claudeOauthToken && !isInsideAgentSubprocess()) {
       attempts.push({
         provider: 'subscription', viaSubscription: true,
-        run: (mt) => callClaudeSubscription(model, prompt, { pdf, pdfs, system, maxTokens: mt || maxTokens, jsonSchema }, buildAnthropicUserContent, keys.claudeOauthToken),
+        run: (mt) => callClaudeSubscription(model, prompt, { pdf, pdfs, system, maxTokens: mt || maxTokens, jsonSchema, timeoutMs, warten }, buildAnthropicUserContent, keys.claudeOauthToken),
       });
     }
     // Seitwärtsschritt / Primärpfad: dasselbe Modell über die Anthropic-API.
@@ -482,7 +505,7 @@ async function callModel(ref, prompt, opts, ctx, meta = null) {
   } else if (provider.typ === 'subscription') {
     attempts.push({
       provider: provider.id, viaSubscription: true,
-      run: (mt) => callClaudeSubscription(model, prompt, { pdf, pdfs, system, maxTokens: mt || maxTokens, jsonSchema }, buildAnthropicUserContent, provider.apiKey),
+      run: (mt) => callClaudeSubscription(model, prompt, { pdf, pdfs, system, maxTokens: mt || maxTokens, jsonSchema, timeoutMs, warten }, buildAnthropicUserContent, provider.apiKey),
     });
   } else {
     attempts.push({
@@ -528,65 +551,68 @@ async function callModel(ref, prompt, opts, ctx, meta = null) {
 
   // Der Platz am KI-Server wird erst hier belegt, direkt um den Request. So
   // zählt die Wartezeit nicht in den Timeout, und Aufrufe außerhalb der
-  // Pipeline (Bescheid, Chat, Suche) teilen sich dieselben Plätze.
+  // Pipeline (Bescheid, Chat, Suche) teilen sich dieselben Plätze. Das Abo hat
+  // seine eigene Warteschlange (claude-subscription.js) und belegt hier keinen:
+  // Sonst hielten wartende Abo-Aufrufe alle Plätze, während das Werkzeug des
+  // laufenden Chats genau einen davon braucht.
   const kiRes = kiRessource(provider, settings);
-  return mitRessource(kiRes.name, async () => {
-    let lastErr = null;
-    for (let i = 0; i < attempts.length; i++) {
-      const att = attempts[i];
-      let t0 = Date.now();
+  const amKiServer = (fn) => mitRessource(kiRes.name, fn, { kapazitaet: kiRes.kapazitaet, ...warten });
+  let lastErr = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const att = attempts[i];
+    let t0 = Date.now();
+    const versuche = async () => {
+      t0 = Date.now();
+      let result;
       try {
-        let result;
-        try {
-          result = await att.run();
-        } catch (err) {
-          // Ein zu großer max_tokens-Wunsch ist kein Modellversagen, sondern eine
-          // Konfigurationslücke: der Provider hat keine deklarierte Ausgabegrenze
-          // (maxOutputTokens) und lehnt den Wert ab. Statt die Kette auf ein
-          // schwächeres Modell absteigen zu lassen, denselben Provider EINMAL mit
-          // dem kleinsten gängigen Wert wiederholen.
-          if (!istMaxTokensAblehnung(err) || !Number.isFinite(gesendet) || gesendet <= MAX_TOKENS_NOTFALL) throw err;
-          // Die Ablehnung nennt meist das Ausgabemaximum des Modells; dann genau
-          // damit wiederholen, sonst mit dem kleinsten gängigen Wert.
-          const zweiterWert = grenzeAusAblehnung(err.message, gesendet) ?? MAX_TOKENS_NOTFALL;
-          logAttempt(att, null, err, t0);
-          console.warn(`[llm] ${model} via ${att.provider}: max_tokens ${gesendet} abgelehnt → Wiederholung mit ${zweiterWert}`);
-          appLog('WARN', 'llm', `${model} via ${att.provider} lehnt max_tokens ${gesendet} ab → einmalige Wiederholung mit ${zweiterWert}. Dauerhafte Abhilfe: beim Provider unter Einstellungen → KI-Anbieter ein „Limit für Antwort-Tokens" hinterlegen.`);
-          t0 = Date.now();
-          result = await att.run(zweiterWert);
-        }
-        logAttempt(att, result, null, t0);
-        // Welche Schiene tatsächlich bedient hat → für die Kostenberechnung der
-        // aufrufenden Schicht (analyzeDocument speichert ai_cost_usd entsprechend).
-        result.viaSubscription = att.viaSubscription;
-        result.provider = att.provider;
-        return result;
+        result = await att.run();
       } catch (err) {
+        // Ein zu großer max_tokens-Wunsch ist kein Modellversagen, sondern eine
+        // Konfigurationslücke: der Provider hat keine deklarierte Ausgabegrenze
+        // (maxOutputTokens) und lehnt den Wert ab. Statt die Kette auf ein
+        // schwächeres Modell absteigen zu lassen, denselben Provider EINMAL mit
+        // dem kleinsten gängigen Wert wiederholen.
+        if (!istMaxTokensAblehnung(err) || !Number.isFinite(gesendet) || gesendet <= MAX_TOKENS_NOTFALL) throw err;
+        // Die Ablehnung nennt meist das Ausgabemaximum des Modells; dann genau
+        // damit wiederholen, sonst mit dem kleinsten gängigen Wert.
+        const zweiterWert = grenzeAusAblehnung(err.message, gesendet) ?? MAX_TOKENS_NOTFALL;
         logAttempt(att, null, err, t0);
-        // Zu lange Eingabe: dieselbe Eingabe scheitert auch auf der nächsten
-        // Schiene und bei jedem Retry – dauerhaft, sofort weiterreichen.
-        if (istKontextUeberlauf(err)) {
-          err.permanent = true;
-          throw err;
-        }
-        lastErr = err;
-        const next = attempts[i + 1];
-        if (next) {
-          console.warn(`[llm] ${model} via ${att.provider} fehlgeschlagen (${err.message}) → Seitwärts via ${next.provider}`);
-          // Observability: Ein übersprungener Rail-Fehler (klassisch: Abo-Session-Limit
-          // VOR dem API-Seitwärtsschritt) landet sonst nur im Token-Log und wird im
-          // App-Log vom nachfolgenden Fehler desselben Modells verdeckt.
-          appLog('WARN', 'llm', `${model} via ${att.provider} fehlgeschlagen → Seitwärts via ${next.provider}: ${err.message}`);
-        }
+        console.warn(`[llm] ${model} via ${att.provider}: max_tokens ${gesendet} abgelehnt → Wiederholung mit ${zweiterWert}`);
+        appLog('WARN', 'llm', `${model} via ${att.provider} lehnt max_tokens ${gesendet} ab → einmalige Wiederholung mit ${zweiterWert}. Dauerhafte Abhilfe: beim Provider unter Einstellungen → KI-Anbieter ein „Limit für Antwort-Tokens" hinterlegen.`);
+        t0 = Date.now();
+        result = await att.run(zweiterWert);
+      }
+      logAttempt(att, result, null, t0);
+      // Welche Schiene tatsächlich bedient hat → für die Kostenberechnung der
+      // aufrufenden Schicht (analyzeDocument speichert ai_cost_usd entsprechend).
+      result.viaSubscription = att.viaSubscription;
+      result.provider = att.provider;
+      return result;
+    };
+    try {
+      return await (att.viaSubscription ? versuche() : amKiServer(versuche));
+    } catch (err) {
+      // Vom Nutzer abgebrochen: nicht auf die nächste Schiene ausweichen.
+      if (err instanceof tracker.CancellationError) throw err;
+      logAttempt(att, null, err, t0);
+      // Zu lange Eingabe: dieselbe Eingabe scheitert auch auf der nächsten
+      // Schiene und bei jedem Retry – dauerhaft, sofort weiterreichen.
+      if (istKontextUeberlauf(err)) {
+        err.permanent = true;
+        throw err;
+      }
+      lastErr = err;
+      const next = attempts[i + 1];
+      if (next) {
+        console.warn(`[llm] ${model} via ${att.provider} fehlgeschlagen (${err.message}) → Seitwärts via ${next.provider}`);
+        // Observability: Ein übersprungener Rail-Fehler (klassisch: Abo-Session-Limit
+        // VOR dem API-Seitwärtsschritt) landet sonst nur im Token-Log und wird im
+        // App-Log vom nachfolgenden Fehler desselben Modells verdeckt.
+        appLog('WARN', 'llm', `${model} via ${att.provider} fehlgeschlagen → Seitwärts via ${next.provider}: ${err.message}`);
       }
     }
-    throw lastErr;
-  }, {
-    kapazitaet: kiRes.kapazitaet,
-    prio: Number.isInteger(m.prio) ? m.prio : prioFuerKategorie(m.kategorie),
-    abgebrochen: m.correlationId ? () => tracker.isCancelled(m.correlationId) : undefined,
-    abbruchFehler: () => new tracker.CancellationError(),
-  });
+  }
+  throw lastErr;
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -1261,8 +1287,8 @@ export async function callLLM(model, prompt, opts = {}, settings = null, meta = 
  * @returns {Promise<{ text, abgeschnitten, inputMode, ref, tokensIn, tokensOut, costUsd, failedModels }>}
  */
 export async function leseDokument(refs, pdfBuffer, prompt, opts = {}, settings = null, meta = null) {
-  const s    = settings || await loadDynamicSettings();
-  const keys = buildKeys(s);
+  let s    = settings || await loadDynamicSettings();
+  let keys = buildKeys(s);
   const costMap = buildCostMap(s);
   const fullMeta = { ...(meta || {}), costMap, kategorie: meta?.kategorie || 'analysis' };
   const prepare = makeDocPreparer(pdfBuffer, opts.stripTextLayerGewuenscht === true);
@@ -1270,7 +1296,9 @@ export async function leseDokument(refs, pdfBuffer, prompt, opts = {}, settings 
   if (!kette.length) throw new Error('[llm] leseDokument: kein Modell konfiguriert');
   const failedModels = [];
   let lastErr = null;
-  for (const ref of kette) {
+  const warteBis = Date.now() + LOKALE_KI_WARTEZEIT_MS;
+  for (let i = 0; i < kette.length; i++) {
+    const ref = kette[i];
     try {
       const refProvider = providerForRef(s, ref);
       const doc = await prepare(refProvider);
@@ -1298,6 +1326,14 @@ export async function leseDokument(refs, pdfBuffer, prompt, opts = {}, settings 
         failedModels,
       };
     } catch (err) {
+      if (istLokaleKiWeg(ref, err) && Date.now() < warteBis) {
+        console.warn(`[llm] leseDokument: lokale KI gerade nicht erreichbar, neuer Versuch in ${LOKALE_KI_POLL_MS / 1000}s`);
+        await cancellableSleep(LOKALE_KI_POLL_MS, meta?.correlationId);
+        // Nach einem Modellwechsel gelten andere Anfragefelder.
+        s = await loadDynamicSettings();
+        keys = buildKeys(s);
+        if (s.lokalki_provider?.aktiv === true) { i -= 1; continue; }
+      }
       lastErr = err;
       failedModels.push(refLabel(ref));
       console.warn(`[llm] leseDokument ${refLabel(ref)} fehlgeschlagen: ${err.message}`);

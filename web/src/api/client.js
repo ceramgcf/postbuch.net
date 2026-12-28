@@ -1,3 +1,6 @@
+import { dateiUebergeben } from '@/lib/ios-app';
+import { loginAdresse } from '@/lib/login-rueckweg';
+
 const BASE = '/api';
 
 /** Personenauswahl des Dashboards als Query-String (leer = kein Filter). */
@@ -43,7 +46,7 @@ export function setzeStepUpHandler(fn) {
 function externReaktion(status, payload) {
   if (status !== 401) return false;
   if (payload?.code === 'access_abgelaufen') { window.location.reload(); return true; }
-  if (payload?.code === 'extern_bindung') { window.location.href = '/login'; return true; }
+  if (payload?.code === 'extern_bindung') { window.location.href = loginAdresse(); return true; }
   return false;
 }
 
@@ -82,7 +85,7 @@ async function request(path, options = {}) {
     }
     // Only redirect if not already on login-related path and noRedirect not set
     if (res.status === 401 && !noRedirect && !path.startsWith('/auth/') && !payload?.stepUp) {
-      window.location.href = '/login';
+      window.location.href = loginAdresse();
     }
 
     // Status und geparster Body am Error: der Login braucht `verbleibendeVersuche`
@@ -99,7 +102,7 @@ async function request(path, options = {}) {
 async function downloadDatei(path) {
   const res = await fetch(`${BASE}${path}`, { credentials: 'include', cache: 'no-store' });
   if (res.status === 401) {
-    window.location.href = '/login';
+    window.location.href = loginAdresse();
     throw new Error('Nicht authentifiziert');
   }
   if (!res.ok) {
@@ -357,7 +360,7 @@ export const api = {
     fetchFromArchive: async (postid) => {
       const res = await fetch(`${BASE}/files/${postid}/pdf/fetch`, { credentials: 'include' });
       if (res.status === 401) {
-        window.location.href = '/login';
+        window.location.href = loginAdresse();
         throw new Error('Nicht authentifiziert');
       }
       if (!res.ok) {
@@ -452,7 +455,7 @@ export const api = {
         if (xhr.status >= 200 && xhr.status < 300) {
           resolve(payload);
         } else {
-          if (xhr.status === 401) window.location.href = '/login';
+          if (xhr.status === 401) window.location.href = loginAdresse();
           const err = new Error(payload?.error || `HTTP ${xhr.status}`);
           err.status = xhr.status;
           err.payload = payload;
@@ -688,6 +691,8 @@ export const api = {
       }),
     }),
     stack: () => request('/updates/stack'),
+    lokalkiHinweis: () => request('/updates/lokalki-hinweis'),
+    lokalkiHinweisAblehnen: () => request('/updates/lokalki-hinweis/ablehnen', { method: 'POST' }),
     duckdnsNachfuehren: (an) => request('/updates/duckdns-nachfuehren', {
       method: 'PUT', body: JSON.stringify({ an }),
     }),
@@ -809,6 +814,8 @@ export const api = {
         }),
         // Modelle des eingebauten Dienstes samt Zustand (bereit, Download, RAM).
         eingebaut: () => request('/settings/ai/embedding/eingebaut'),
+        hinweis: () => request('/settings/ai/embedding/hinweis'),
+        hinweisAblehnen: () => request('/settings/ai/embedding/hinweis/ablehnen', { method: 'POST' }),
         vorsilbenVorschlag: (model) => request(
           `/settings/ai/embedding/vorsilben-vorschlag?model=${encodeURIComponent(model)}`,
         ),
@@ -1111,10 +1118,17 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ person, kostentraeger, periode, satz, bre_schwelle: breSchwelle }),
       }),
-    restore: (person, kostentraeger, periode, postIds, status, movedKuerzungen) =>
+    /** Macht Löschen/Zusammenführen rückgängig; `snapshot` ist die Antwort der jeweiligen Operation. */
+    restore: (person, kostentraeger, periode, snapshot, status) =>
       request('/abrechnungsperiode/periode/restore', {
         method: 'POST',
-        body: JSON.stringify({ person, kostentraeger, periode, postIds, status, movedKuerzungen }),
+        body: JSON.stringify({
+          person, kostentraeger, periode, status,
+          postIds: snapshot.movedPostIds || snapshot.clearedPostIds || [],
+          movedKuerzungen: snapshot.movedKuerzungen || [],
+          movedPins: snapshot.movedPins || [],
+          satz: snapshot.satz,
+        }),
       }),
   },
   export: {
@@ -1133,7 +1147,7 @@ export const api = {
         body: JSON.stringify({ format, postids, akteid }),
       });
       if (res.status === 401) {
-        window.location.href = '/login';
+        window.location.href = loginAdresse();
         throw new Error('Nicht authentifiziert');
       }
       if (!res.ok) {
@@ -1163,7 +1177,8 @@ export const api = {
     }),
     /** Lädt das Ergebnis eines fertigen Export-Jobs herunter (löst Browser-Download aus). */
     downloadJob: (jobId) => {
-      window.location.href = `${BASE}/export/download/${jobId}`;
+      const url = `${BASE}/export/download/${jobId}`;
+      if (!dateiUebergeben(url)) window.location.href = url;
     },
     /**
      * Fetches all postids matching the given filters (no pagination limit).
@@ -1187,14 +1202,10 @@ export const api = {
   },
   pendingDecisions: {
     list: () => request('/postbuch/pending-decisions'),
-    get: (jobId, token) => {
-      const qs = token ? `?token=${encodeURIComponent(token)}` : '';
-      return request(`/postbuch/pending-decisions/${jobId}${qs}`, { noRedirect: !!token });
-    },
-    decide: (jobId, decision, token) => request(`/actions/duplicate-decision/${jobId}`, {
+    get: (jobId) => request(`/postbuch/pending-decisions/${jobId}`),
+    decide: (jobId, decision) => request(`/actions/duplicate-decision/${jobId}`, {
       method: 'POST',
-      body: JSON.stringify({ decision, token }),
-      noRedirect: !!token,
+      body: JSON.stringify({ decision }),
     }),
   },
   // Offene Eingänge: angenommene PDFs, die noch kein Dokument sind.
@@ -1294,7 +1305,7 @@ export const api = {
           body: JSON.stringify({ message, writeEnabled: opts.writeEnabled === true }),
           signal: opts.signal,
         });
-        if (res.status === 401) { window.location.href = '/login'; return; }
+        if (res.status === 401) { window.location.href = loginAdresse(); return; }
         if (!res.ok) { const t = await res.text().catch(() => ''); onError?.(fehlertext(res.status, t, parseJson(t))); return; }
 
         const reader  = res.body.getReader();

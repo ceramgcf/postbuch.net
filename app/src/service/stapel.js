@@ -783,12 +783,20 @@ function starteAufteilen(id) {
     .finally(() => inArbeit.delete(id));
 }
 
-/** Ist ein Teil aus einem früheren Lauf schon sicher übergeben? */
-async function teilSchonUebergeben(jobId) {
+/**
+ * Ist ein Teil aus einem früheren Lauf schon sicher übergeben?
+ *
+ * Ein gescheiterter Job zählt nur, wenn sein PDF anderswo sichtbar liegt (als
+ * Fehleintrag oder als ausstehender Upload). Scheiterte schon die Übergabe,
+ * gibt es das Dokument sonst nirgends, und der Teil wird neu übergeben.
+ */
+export async function teilSchonUebergeben(jobId) {
   const { rows } = await pool.query(
     `SELECT EXISTS (SELECT 1 FROM postbuch._pipeline_auftrag WHERE job_id = $1)
+         OR EXISTS (SELECT 1 FROM postbuch._scan_retry_queue WHERE job_id = $1)
+         OR EXISTS (SELECT 1 FROM postbuch._failed_documents WHERE source_job_id = $1)
          OR EXISTS (SELECT 1 FROM postbuch._jobs WHERE id = $1
-                     AND status IN ('done', 'failed', 'awaiting_decision', 'cancelled')) AS da`, [jobId]);
+                     AND status IN ('done', 'awaiting_decision', 'cancelled')) AS da`, [jobId]);
   return rows[0].da;
 }
 

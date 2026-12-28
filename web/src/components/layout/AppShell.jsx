@@ -11,6 +11,7 @@ import { useScrollWiederherstellung } from '@/hooks/useScrollWiederherstellung';
 import { useBackButtonGuard } from '@/hooks/useBackButtonGuard';
 import { Dialog, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { istIosApp } from '@/lib/ios-app';
 import { STATUSLEISTE_ID } from '@/lib/ungespeichert';
 
 export function AppShell() {
@@ -38,7 +39,7 @@ export function AppShell() {
   const isAndroidUA = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
   const isPwa = isStandalone || forceBackGuard || isAndroidUA;
   if (typeof window !== 'undefined') console.log('[AppShell] pwa-detection', { isStandalone, isAndroidUA, forceBackGuard, ua: navigator.userAgent });
-  const { showExitDialog, confirmExit, cancelExit } = useBackButtonGuard({ enabled: isPwa });
+  const { showExitDialog, confirmExit, cancelExit } = useBackButtonGuard({ enabled: isPwa, beendbar: !istIosApp() });
 
   // Menü schließt bei jedem Seitenwechsel
   useEffect(() => { setMenueOffen(false); }, [location.pathname]);

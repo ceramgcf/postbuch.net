@@ -1,8 +1,10 @@
 @import "tailwindcss";
+/* Schrift wird mit ausgeliefert, kein Abruf bei Dritten. */
+@import "@fontsource-variable/inter/wght.css";
 
 @theme {
   /* --- Typography --- */
-  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
 
   /* --- Purple / Lilac / Turquoise palette --- */
   --color-border: oklch(0.91 0.02 280);
@@ -191,9 +193,45 @@ body {
 /* Abstände für Notch und Gestenleiste (wirken nur mit viewport-fit=cover). */
 @utility pt-safe { padding-top: env(safe-area-inset-top, 0px); }
 @utility pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+@utility seiten-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+/* Kopfleiste innerhalb von seiten-safe: Hintergrund randlos, Inhalt innerhalb der Ränder. */
+@utility kopf-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+  margin-inline: calc(-1 * env(safe-area-inset-left, 0px)) calc(-1 * env(safe-area-inset-right, 0px));
+  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+}
+/* Zentrierte Dialoge: mindestens 1rem Abstand, neben Statusleiste und Home-Balken mehr. */
+@utility dialog-safe {
+  padding: max(env(safe-area-inset-top, 0px), 1rem) max(env(safe-area-inset-right, 0px), 1rem)
+    max(env(safe-area-inset-bottom, 0px), 1rem) max(env(safe-area-inset-left, 0px), 1rem);
+}
+/* Menüknopf optisch am Seitenrand ausgerichtet, ohne in die Dynamic Island zu ragen. */
+@utility ml-kopfknopf { margin-left: min(0px, calc(env(safe-area-inset-left, 0px) - 0.5rem)); }
 @utility px-safe {
   padding-left: max(env(safe-area-inset-left, 0px), 0.75rem);
   padding-right: max(env(safe-area-inset-right, 0px), 0.75rem);
+}
+
+/* Installierte iPhone-App: Uhr und Symbole der Statusleiste sind immer weiß
+   (black-translucent). Der Streifen darunter trägt deshalb überall die Farbe
+   des Metas theme-color. Ohne oberen Rand hat er keine Höhe. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  background: #7c3aed;
+  z-index: 2000;
+  pointer-events: none;
+}
+
+/* iOS zoomt beim Antippen in Eingabefelder unter 16 px hinein. Nur iOS kennt
+   -webkit-touch-callout; bewusst ohne @layer, damit es die text-*-Klassen überstimmt. */
+@supports (-webkit-touch-callout: none) {
+  input, select, textarea { font-size: 16px; }
 }
 
 /* Mobil-Layout: Seitenränder setzt die AppShell (px-safe). Die Außenabstände

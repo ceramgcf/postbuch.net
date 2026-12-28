@@ -30,12 +30,14 @@ function Warnbox({ children }) {
 }
 
 function Zahlenblock({ vorschau }) {
-  const { referenzen, dokumente } = vorschau;
+  const { referenzen, dokumente, vormerkungen } = vorschau;
   const zeilen = [
     [referenzen.arz, 'Arztrechnung(en)'],
     [referenzen.ab, 'Arztbericht(e)'],
     [referenzen.eb, 'Erstattungsposition(en)'],
     [referenzen.adr, 'Dokument(e) als Kontakt/Adressat'],
+    [vormerkungen?.pins, 'in Abrechnungsperioden angeheftete(s) Dokument(e)'],
+    [vormerkungen?.pruefungen, 'PKV-Prüfvormerkung(en)'],
   ].filter(([n]) => n > 0);
   return (
     <div className="rounded-lg border bg-muted/25 p-3 text-sm">

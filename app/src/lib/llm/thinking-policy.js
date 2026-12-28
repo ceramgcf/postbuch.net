@@ -34,10 +34,15 @@ export function supportsAdaptiveThinking(model) {
 }
 
 // Modelle, auf denen sich Thinking nicht abschalten lässt: thinking:{type:'disabled'}
-// beantwortet die API dort mit 400 (Fable 5/5.1, Mythos, Opus ab 5.5). Einzige
-// Stellschraube ist `effort`. Bei Opus 5 gilt das noch nicht ('claude-opus-5' und
-// datierte Suffixe wie '-20260401' bleiben abschaltbar).
-const THINKING_PFLICHT_RE = /^claude-(fable-5|mythos-5|mythos-preview)(-\d+)?$|^claude-opus-5-([5-9]|\d{2})$/;
+// beantwortet die API dort mit 400 (Fable 5/5.1, Mythos, Opus ab 5.5, Sonnet ab
+// 5.6). Einzige Stellschraube ist `effort`. Bei Opus 5 gilt das noch nicht
+// ('claude-opus-5' und datierte Suffixe wie '-20260401' bleiben abschaltbar).
+const THINKING_PFLICHT_RE = /^claude-(fable-5|mythos-5|mythos-preview)(-\d+)?$|^claude-opus-5-([5-9]|\d{2})$|^claude-sonnet-5-([6-9]|\d{2})$/;
+
+// Sonnet 5.5 lehnt `disabled` ebenfalls ab und kennt stattdessen `between_tools`.
+// Die Extraktion handelt das über ihre Stufenleiter aus; der Chat hat keine
+// solche Aushandlung und nutzt deshalb gleich den minimalen Effort.
+const OHNE_DISABLED_RE = /^claude-sonnet-5-5$/;
 
 export function thinkingAbschaltbar(model) {
   return !THINKING_PFLICHT_RE.test(String(model || ''));
@@ -86,7 +91,7 @@ export function resolveThinkingPolicy({ model, viaMcp = false, zweck = 'interakt
  * sonst auf minimalen Effort drosseln (mode 'minimal').
  */
 export function thinkingAus(model) {
-  return thinkingAbschaltbar(model)
+  return thinkingAbschaltbar(model) && !OHNE_DISABLED_RE.test(String(model || ''))
     ? { mode: 'explicit-off', effort: null }
     : { mode: 'minimal', effort: MINIMAL_EFFORT };
 }
@@ -313,7 +318,7 @@ export function openaiEffortAbgelehnt(providerId, model, modus, abgelehnt, text)
   return wert ?? undefined;
 }
 
-// ── Eingebaute lokale KI (llama.cpp, Gemma-Template) ─────────────────────────
+// ── Eingebaute lokale KI (llama.cpp) ─────────────────────────
 //
 // Gemma kennt nur Denken an oder aus, geschaltet über den Template-Schalter
 // `enable_thinking`; `reasoning_effort` ignoriert das Template. Ohne Denken ist
@@ -330,8 +335,21 @@ export function openaiEffortAbgelehnt(providerId, model, modus, abgelehnt, text)
 // statt dass eine Tokengrenze die Antwort abschneidet.
 export const LOKAL_DENK_SAMPLING = Object.freeze({ temperature: 1.0, top_p: 0.95, top_k: 64, dry_multiplier: 0.8 });
 
-/** Body-Felder der lokalen KI; nur Modus 'aus' (Modellliste oben) schaltet das Denken ab. */
-export function lokalDenkFelder(modus) {
+// Glimmer 1.5 (Denkart 'stufe') denkt immer; wie gründlich, bestimmt
+// `reasoning_effort`. Bei 'low' denkt es kaum, gemessen ist 'high'
+// (internaldocs/testablaeufe/modellvergleich/glimmer-2026-12/ERGEBNISSE.md).
+// Kurze Hilfsaufrufe (Titel, Aktenvorschlag) brauchen das nicht.
+export const LOKAL_STUFE_SAMPLING = Object.freeze({ temperature: 1.0, top_p: 0.95, top_k: 64 });
+
+/**
+ * Body-Felder der lokalen KI; nur Modus 'aus' (Modellliste oben) schaltet das Denken ab.
+ * @param {string|null} modus
+ * @param {{ denkart?: 'schalter'|'stufe', kurz?: boolean }} [opts]
+ */
+export function lokalDenkFelder(modus, { denkart = 'schalter', kurz = false } = {}) {
+  if (denkart === 'stufe') {
+    return { reasoning_effort: modus === 'aus' || kurz ? MINIMAL_EFFORT : PROFILIERUNG_EFFORT, ...LOKAL_STUFE_SAMPLING };
+  }
   if (modus === 'aus') return { chat_template_kwargs: { enable_thinking: false } };
   return { chat_template_kwargs: { enable_thinking: true }, ...LOKAL_DENK_SAMPLING };
 }

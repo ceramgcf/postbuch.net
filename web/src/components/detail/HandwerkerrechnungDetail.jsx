@@ -10,6 +10,7 @@ import { CopyableField } from './CopyableField';
 import { GiroCode } from './GiroCode';
 import { ZahlungField, offenerRestbetrag } from './ZahlungField';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl, ZAHL_UNGUELTIG } from '@/lib/betrag';
 import { DisputeStatus } from './DisputeField';
 import { RechnungMenu, ErsetzungHinweis } from './RechnungMenu';
 
@@ -29,6 +30,7 @@ function EditableField({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [zahlFehler, setZahlFehler] = useState(null);
   const { mutate, mutateAsync, isPending, error, reset } = useUpdateHandwerker();
   const { pushAction } = useUndoHistory();
   const { canWrite } = useAuth();
@@ -42,6 +44,7 @@ function EditableField({
       setDraft(value != null ? String(value) : '');
     }
     reset();
+    setZahlFehler(null);
     setEditing(true);
   }
 
@@ -62,8 +65,9 @@ function EditableField({
   function save() {
     let payload;
     if (type === 'number') {
-      const trimmed = draft.trim();
-      payload = trimmed === '' ? null : trimmed.replace(',', '.');
+      payload = leseZahl(draft);
+      if (Number.isNaN(payload)) { setZahlFehler(ZAHL_UNGUELTIG); return; }
+      setZahlFehler(null);
     } else {
       payload = draft.trim() === '' ? null : draft;
     }
@@ -117,7 +121,7 @@ function EditableField({
               autoFocus
             />
           )}
-          {error && <p className="text-xs text-destructive">{error.message}</p>}
+          {(zahlFehler || error) && <p className="text-xs text-destructive">{zahlFehler || error.message}</p>}
           <div className="flex flex-wrap items-center gap-1.5">
             <Button size="sm" onClick={save} disabled={isPending} className="h-6 px-2.5 text-xs gap-1">
               <Check className="h-3 w-3" />{isPending ? 'Speichern…' : 'Speichern'}

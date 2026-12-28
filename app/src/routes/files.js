@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { query } from '../db.js';
 import { uiLog } from '../log.js';
 import { appLog } from '../app-log.js';
 import { retrieveDocument, getFetchProgress } from '../service/document-retriever.js';
 import { rotatePdf } from '../lib/pdf.js';
+import { mitDateiSperre } from '../service/datei-sperre.js';
 import { getAdapter } from '../lib/storage/index.js';
 import * as suspensionStore from '../service/suspension-store.js';
 
@@ -187,29 +189,36 @@ router.post('/:postid/pdf/rotate', async (req, res) => {
       return res.status(400).json({ error: 'Ungültiger Winkel. Erlaubt: 90, 180, 270' });
     }
 
-    // 1. PDF + Ablage-Referenz laden
-    const { pdf, storageId, storageBackend } = await retrieveDocument(postid);
+    await mitDateiSperre(postid, async () => {
+      // 1. PDF + Ablage-Referenz laden
+      const { pdf, storageId, storageBackend } = await retrieveDocument(postid);
 
-    // 2. PDF rotieren (lokal via qpdf)
-    const rotated = await rotatePdf(pdf, winkel);
+      // 2. PDF rotieren (lokal via qpdf)
+      const rotated = await rotatePdf(pdf, winkel);
 
-    // 3. In der Ablage überschreiben
-    if (storageId) {
-      await getAdapter(storageBackend).uploadContent(storageId, rotated);
-    }
+      // 3. In der Ablage überschreiben
+      if (storageId) {
+        await getAdapter(storageBackend).uploadContent(storageId, rotated);
+        // Über die Prüfsumme findet die Wiederherstellung der Ablage das Dokument wieder.
+        await query(
+          'UPDATE postbuch SET sha256 = $2 WHERE postid = $1 AND storage_id = $3',
+          [postid, createHash('sha256').update(rotated).digest('hex'), storageId]
+        );
+      }
 
-    // 4. Cache aktualisieren
-    const base64 = rotated.toString('base64');
-    await query(
-      `INSERT INTO post_files (postid, file) VALUES ($1, decode($2, 'base64'))
-       ON CONFLICT (postid) DO UPDATE SET file = decode($2, 'base64')`,
-      [postid, base64]
-    );
+      // 4. Cache aktualisieren
+      await query(
+        `INSERT INTO post_files (postid, file) VALUES ($1, $2)
+         ON CONFLICT (postid) DO UPDATE SET file = EXCLUDED.file`,
+        [postid, rotated]
+      );
+    });
 
     res.json({ ok: true });
     uiLog('UPDATE', 'pdf_rotate', postid, `winkel: ${winkel}°`);
     appLog('INFO', 'files', `PDF rotiert: ${postid} um ${winkel}°`, { entity: 'postbuch', entityId: postid });
   } catch (err) {
+    if (err.statusCode === 409) return res.status(409).json({ error: err.message });
     console.error('POST /api/files/:postid/pdf/rotate error:', err);
     appLog('ERROR', 'files', `PDF-Rotation fehlgeschlagen für ${req.params.postid}: ${err.message}`, { entity: 'postbuch', entityId: req.params.postid });
     res.status(500).json({ error: 'Interner Serverfehler' });

@@ -312,6 +312,7 @@ export async function notschalterBeimStart() {
 const SPERR_FENSTER_MS = 15 * 60 * 1000;
 const SPERR_MAX = 5;
 const fehlversuche = new Map();
+const laufendePruefung = new Map(); // Konto → Ende der zuletzt eingereihten Prüfung
 
 function sperrSchluessel(konto) {
   return konto.istAdmin ? 'admin' : `m:${konto.menschId}`;
@@ -340,13 +341,23 @@ export function codeErfolg(konto) {
 
 /**
  * pruefe() mit Kontosperre. `gesperrt` > 0: keine Prüfung, Sekunden bis frei.
+ * Prüfungen desselben Kontos laufen nacheinander: Gleichzeitig eintreffende
+ * Codes sähen sonst alle denselben Zählerstand und kämen an der Sperre vorbei.
  * @returns {Promise<{ok: boolean, gesperrt?: number, art?: string, verbleibendeCodes?: number}>}
  */
-export async function pruefeMitSperre(konto, eingabe) {
-  const gesperrt = codeSperre(konto);
-  if (gesperrt) return { ok: false, gesperrt };
-  const ergebnis = await pruefe(konto, eingabe);
-  if (ergebnis.ok) codeErfolg(konto);
-  else codeFehlversuch(konto);
-  return ergebnis;
+export function pruefeMitSperre(konto, eingabe, pruefung = pruefe) {
+  const k = sperrSchluessel(konto);
+  const lauf = (laufendePruefung.get(k) ?? Promise.resolve()).then(async () => {
+    const gesperrt = codeSperre(konto);
+    if (gesperrt) return { ok: false, gesperrt };
+    const ergebnis = await pruefung(konto, eingabe);
+    if (ergebnis.ok) codeErfolg(konto);
+    else codeFehlversuch(konto);
+    return ergebnis;
+  });
+  const ende = lauf.catch(() => {}).then(() => {
+    if (laufendePruefung.get(k) === ende) laufendePruefung.delete(k);
+  });
+  laufendePruefung.set(k, ende);
+  return lauf;
 }

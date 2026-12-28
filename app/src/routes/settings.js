@@ -36,7 +36,7 @@ import {
 } from '../service/storage-setup.js';
 import { getAktiveTaxonomie, getGesamteTaxonomie } from '../lib/taxonomie.js';
 import { raeumeFremdeStrukturAuf } from '../service/storage-legacy-cleanup.js';
-import { getOffenenLauf } from '../service/storage-migration.js';
+import { getOffenenLauf, istSpeicherumzugAktiv } from '../service/storage-migration.js';
 import { runAdapterConformance } from '../service/storage-selftest.js';
 import nextcloudRouter from './settings-nextcloud.js';
 import migrationRouter from './settings-migration.js';
@@ -72,7 +72,7 @@ import {
   defaultCapsForType, CAP_KEYS, normalizeRasterMaxSeiten, RASTER_MAX_SEITEN_GRENZE,
   normalizeMaxOutputTokens, MAX_OUTPUT_TOKENS_MIN, MAX_OUTPUT_TOKENS_GRENZE,
   normalizeKontextTokens, KONTEXT_TOKENS_MIN, KONTEXT_TOKENS_GRENZE,
-  LOKAL_ID, EINGEBAUT_ID,
+  LOKAL_ID, EINGEBAUT_ID, brauchtSchluessel,
 } from '../lib/llm/registry.js';
 // Nur für die Anzeige des Standardwerts im Provider-Dialog: der Default gehört
 // dem Rasterizer, nicht der Provider-Registry.
@@ -82,7 +82,7 @@ import {
   embeddingConfig, embeddingSlot, probeEmbeddingDimension, signatureOf, STORAGE_DIM, VORSILBE_MAX,
 } from '../lib/embedding.js';
 import { vorsilbenVorschlag } from '../lib/embedding-vorsilben.js';
-import { EINGEBAUTES_EMBEDDING, eingebautesModell } from '../lib/embedding-eingebaut.js';
+import { EINGEBAUTES_EMBEDDING, eingebautesModell, voyageHinweis } from '../lib/embedding-eingebaut.js';
 import { modellZustaende, modellHolen, ramReicht } from '../lib/embedding-dienst.js';
 import { getHelpEmbeddingStatus, startHelpEmbeddingJob } from '../service/help-corpus.js';
 import { buildLxdClassificationPrompt } from '../prompts/classification-lxd.js';
@@ -90,6 +90,7 @@ import { PRE_ANALYSIS_SYSTEM_PROMPT, PRE_ANALYSIS_USER_MESSAGE } from '../prompt
 import { buildEbParsePrompt, buildZerlegungPrompt } from '../prompts/erstattungsbescheid.js';
 import { buildPositionenPrompt } from '../prompts/arztrechnung-positionen.js';
 import { hatFaktor, setzePflicht } from '../service/zweiter-faktor.js';
+import { pruefeEinstellung } from '../lib/settings-pruefung.js';
 
 const router = Router();
 
@@ -602,23 +603,25 @@ router.get('/storage/status', async (_req, res) => {
 // ── GET /api/settings/notifications/discord ───────────────────────────────
 // Liefert Discord-Benachrichtigungsstatus ohne Secret-Wert.
 
+async function discordZustand() {
+  const s = await loadDynamicSettings();
+  const hasWebhook = !!s.discord_webhook_url;
+  const hasBotToken = !!s.discord_bot_token;
+  const hasChannelId = !!s.discord_channel_id;
+  const hasBotConfig = hasBotToken && hasChannelId;
+  return {
+    enabled: hasWebhook || hasBotConfig,
+    hasWebhook,
+    hasBotToken,
+    hasChannelId,
+    hasBotConfig,
+    mode: hasBotConfig ? 'bot' : (hasWebhook ? 'webhook' : 'none'),
+  };
+}
+
 router.get('/notifications/discord', async (_req, res) => {
   try {
-    const s = await loadDynamicSettings();
-    const hasWebhook = !!s.discord_webhook_url;
-    const hasBotToken = !!s.discord_bot_token;
-    const hasChannelId = !!s.discord_channel_id;
-    const hasBotConfig = hasBotToken && hasChannelId;
-    const mode = hasBotConfig ? 'bot' : (hasWebhook ? 'webhook' : 'none');
-
-    res.json({
-      enabled: hasWebhook || hasBotConfig,
-      hasWebhook,
-      hasBotToken,
-      hasChannelId,
-      hasBotConfig,
-      mode,
-    });
+    res.json(await discordZustand());
   } catch (err) {
     console.error('[settings] notifications/discord GET Fehler:', err);
     res.status(500).json({ error: err.message });
@@ -644,11 +647,11 @@ router.put('/notifications/discord/bot', async (req, res) => {
     if (!token && !channel) {
       await db.query(`DELETE FROM postbuch._settings WHERE key IN ('discord_bot_token', 'discord_channel_id')`);
       await syncDiscordGateway();
-      appLog('INFO', 'settings', 'Discord-Bot-Modus deaktiviert', {
+      appLog('INFO', 'settings', 'Discord-Bot entfernt', {
         entity: 'settings',
         entityId: req.session?.username || null,
       });
-      return res.json({ ok: true, hasBotConfig: false, enabled: false });
+      return res.json({ ok: true, ...(await discordZustand()) });
     }
 
     if (!token || !channel) {
@@ -669,7 +672,7 @@ router.put('/notifications/discord/bot', async (req, res) => {
       entityId: req.session?.username || null,
     });
 
-    res.json({ ok: true, hasBotConfig: true, enabled: true, mode: 'bot' });
+    res.json({ ok: true, ...(await discordZustand()) });
   } catch (err) {
     console.error('[settings] notifications/discord/bot PUT Fehler:', err);
     res.status(500).json({ error: err.message });
@@ -695,11 +698,11 @@ router.put('/notifications/discord', async (req, res) => {
   try {
     if (!trimmed) {
       await db.query(`DELETE FROM postbuch._settings WHERE key = 'discord_webhook_url'`);
-      appLog('INFO', 'settings', 'Discord-Benachrichtigungen deaktiviert', {
+      appLog('INFO', 'settings', 'Discord-Webhook entfernt', {
         entity: 'settings',
         entityId: req.session?.username || null,
       });
-      return res.json({ ok: true, enabled: false, hasWebhook: false });
+      return res.json({ ok: true, ...(await discordZustand()) });
     }
     if (risikoBestaetigt !== true) {
       return res.status(400).json({
@@ -714,7 +717,7 @@ router.put('/notifications/discord', async (req, res) => {
       entityId: req.session?.username || null,
     });
 
-    res.json({ ok: true, enabled: true, hasWebhook: true });
+    res.json({ ok: true, ...(await discordZustand()) });
   } catch (err) {
     console.error('[settings] notifications/discord PUT Fehler:', err);
     res.status(500).json({ error: err.message });
@@ -723,7 +726,7 @@ router.put('/notifications/discord', async (req, res) => {
 
 router.post('/notifications/discord/test', async (req, res) => {
   try {
-    await sendDiscordMessage('✅ Postbuch-Testnachricht: Discord ist erfolgreich verbunden.');
+    await sendDiscordMessage('✅ postbuch.net-Testnachricht: Discord ist erfolgreich verbunden.');
     appLog('INFO', 'settings', 'Discord-Verbindung erfolgreich getestet', {
       entity: 'settings', entityId: req.session?.username || null,
     });
@@ -833,6 +836,11 @@ router.put('/:key', async (req, res) => {
       return res.status(400).json({ error: 'Erlaubt sind Zahlen von 0 bis 1.' });
     }
     normalizedValue = n;
+  }
+  try {
+    normalizedValue = pruefeEinstellung(key, normalizedValue);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
   }
   if (key === 'classification_custom_rules') {
     normalizedValue = typeof value === 'string' ? value.slice(0, 6000) : '';
@@ -1041,8 +1049,8 @@ router.post('/onedrive-folders/setup-wizard', async (req, res) => {
   }
   // Früher, klarer Fehlschlag statt eines Laufs, der erst nach dem (idempotenten,
   // aber sichtbaren) Ordner-Schritt am eigentlichen Umzug scheitert.
-  if (istUmzugAktiv()) {
-    return res.status(409).json({ error: 'Es läuft bereits ein Dokumentumzug — bitte warten, bis er abgeschlossen ist.' });
+  if (istUmzugAktiv() || istSpeicherumzugAktiv()) {
+    return res.status(409).json({ error: 'Es läuft bereits ein Umzug der Ablage – bitte warten, bis er abgeschlossen ist.' });
   }
 
   try {
@@ -1086,7 +1094,8 @@ router.post('/onedrive-folders/setup-wizard', async (req, res) => {
             tracker.setStep(relocateJobId, schritt, name);
           });
           if (result.errors > 0) {
-            tracker.fail(relocateJobId, `Dokumentumzug mit ${result.errors} Fehler(n) beendet.`,
+            tracker.fail(relocateJobId,
+              `Dokumentumzug mit ${result.errors} Fehler(n) beendet.${haltHinweis(result)}`,
               { fehlerListe: result.fehlerListe });
           } else {
             tracker.complete(relocateJobId, result);
@@ -1320,8 +1329,8 @@ router.post('/scanner/capabilities', async (req, res) => {
 // Nützlich nach manuellen Ordner-Konfigurationsänderungen oder zur Fehlerkorrektur.
 
 router.post('/onedrive-folders/relocate-all', async (req, res) => {
-  if (istUmzugAktiv()) {
-    return res.status(409).json({ error: 'Es läuft bereits ein Dokumentumzug — bitte warten, bis er abgeschlossen ist.' });
+  if (istUmzugAktiv() || istSpeicherumzugAktiv()) {
+    return res.status(409).json({ error: 'Es läuft bereits ein Umzug der Ablage – bitte warten, bis er abgeschlossen ist.' });
   }
 
   appLog('INFO', 'settings', 'Manueller Gesamt-Umzug angefordert', {
@@ -1342,6 +1351,13 @@ router.post('/onedrive-folders/relocate-all', async (req, res) => {
 // deshalb bewusst NICHT in ALLOWED_SETTING_KEYS. Ein erneuter Aufruf mit der
 // aktuellen Struktur setzt einen abgebrochenen Umzug fort (relocateAllDocuments
 // ist idempotent).
+
+/** Zusatz zur Fehlermeldung, wenn auffällig viele Dateien fehlten. */
+function haltHinweis(result) {
+  return result.zurueckgehalten > 0
+    ? ` ${result.zurueckgehalten} Dateien wurden nicht gefunden. Bitte prüfen, ob die Ablage richtig eingebunden ist; keine Verknüpfung wurde gelöst.`
+    : '';
+}
 
 /**
  * Löst eine Anfrage auf Struktur und Ebenen auf. Eine benutzerdefinierte
@@ -1433,7 +1449,7 @@ function starteStrukturUmzug() {
       if (result.errors > 0 || result.unresolved > 0) {
         tracker.fail(jobId,
           `Umzug mit ${result.errors} Fehler(n) und ${result.unresolved} ungeklärten Zielen beendet. `
-          + 'Alte Ordner bleiben stehen; der Umzug kann erneut gestartet werden.',
+          + `Alte Ordner bleiben stehen; der Umzug kann erneut gestartet werden.${haltHinweis(result)}`,
           { fehlerListe: result.fehlerListe });
         return;
       }
@@ -1659,6 +1675,7 @@ router.put('/ai/key', async (req, res) => {
         ['llm_bedrock_region', JSON.stringify(region.trim())]
       );
     }
+    invalidateAiHealthCache();
     appLog('INFO', 'settings', `API-Key für "${provider}" aktualisiert`, {
       entity: 'settings', entityId: req.session?.username || null,
     });
@@ -1672,8 +1689,8 @@ router.put('/ai/key', async (req, res) => {
 // ── LLM-Provider-Registry ────────────────────────────────────────────────────
 //
 // _settings.llm_providers ist die Liste (nicht geheim, damit das UI listen kann),
-// _settings.llm_provider_key_<id> das jeweilige Geheimnis. Die vier Built-ins
-// (anthropic, openai, bedrock, subscription) sind immer vorhanden und können
+// _settings.llm_provider_key_<id> das jeweilige Geheimnis. Die Built-ins
+// (anthropic, openai, mistral, bedrock, subscription) sind immer vorhanden und können
 // bearbeitet, aber nicht gelöscht werden — bestehende llm_model_*-Werte zeigen
 // über providerFromModel auf genau diese IDs.
 
@@ -1911,10 +1928,9 @@ router.post('/ai/providers/:id/test', async (req, res) => {
     // Ohne Key liefert das Listing still eine leere Liste — ein "ok, 0 Modelle"
     // wäre die unbrauchbarste denkbare Antwort auf einen Verbindungstest.
     // Ausnahme: lokale openai-kompatible Ziele brauchen typischerweise keinen Key.
-    const brauchtKey = prov.typ !== 'openai-compatible' || prov.id === 'openai';
     const hatKey = !!prov.apiKey
       || (prov.typ === 'bedrock' && !!(process.env.BEDROCK_API_KEY || process.env.AWS_BEARER_TOKEN_BEDROCK));
-    if (brauchtKey && !hatKey) {
+    if (brauchtSchluessel(prov) && !hatKey) {
       return res.status(400).json({ error: `Für "${prov.label}" ist noch kein API-Key hinterlegt.` });
     }
 
@@ -1944,12 +1960,12 @@ router.post('/ai/providers/:id/test', async (req, res) => {
       const dienst = id === LOKAL_ID ? 'Die lokale KI' : 'Der eingebaute Embedding-Dienst';
       return res.status(503).json({
         ok: false,
-        error: `${dienst} läuft noch nicht. Ist der Dienst unter Einstellungen → Stack eingeschaltet, wird womöglich gerade sein Modell geladen; den Fortschritt zeigt derselbe Reiter.`,
+        error: `${dienst} läuft noch nicht. Ist der Dienst unter ${id === LOKAL_ID ? 'Einstellungen → KI → Lokale KI' : 'Einstellungen → Stack'} eingeschaltet, wird womöglich gerade sein Modell geladen; den Fortschritt siehst du an derselben Stelle.`,
       });
     }
     // Eingebauter Dienst startet oder lädt noch sein Modell (Texte aus lib/ai-health.js).
     const laedt = (id === LOKAL_ID || id === EINGEBAUT_ID)
-      && /lädt gerade (ihr|sein) Modell|läuft noch nicht\. Ist der Dienst unter Einstellungen → Stack/.test(err.message || '');
+      && /lädt gerade (ihr|sein) Modell|läuft noch nicht\. Ist der Dienst unter Einstellungen → /.test(err.message || '');
     res.status(laedt ? 503 : 502).json({ ok: false, error: laedt ? err.message : clientSafeError(err) });
   }
 });
@@ -2031,6 +2047,35 @@ router.get('/ai/embedding/eingebaut', async (_req, res) => {
   try {
     res.json(await modellZustaende());
   } catch (err) {
+    res.status(500).json({ error: clientSafeError(err) });
+  }
+});
+
+// GET /api/settings/ai/embedding/hinweis – besseres Modell für das Dashboard.
+// „Jetzt nicht“ (POST …/ablehnen) gilt instanzweit und dauerhaft.
+const EMBEDDING_HINWEIS_SETTING = 'embedding_modellhinweis_abgelehnt';
+
+router.get('/ai/embedding/hinweis', async (_req, res) => {
+  try {
+    const settings = await loadDynamicSettings();
+    const cfg = embeddingConfig(settings);
+    const abgelehnt = settings[EMBEDDING_HINWEIS_SETTING] === true;
+    // Den Dienst nur fragen, wenn die Antwort noch etwas ändern kann.
+    const offen = !abgelehnt && cfg.providerId === EINGEBAUTES_EMBEDDING.providerId
+      && cfg.model === EINGEBAUTES_EMBEDDING.model;
+    res.json({ hinweis: offen ? voyageHinweis(cfg, await modellZustaende()) : null });
+  } catch (err) {
+    console.error('[settings] GET /ai/embedding/hinweis fehlgeschlagen:', err);
+    res.status(500).json({ error: clientSafeError(err) });
+  }
+});
+
+router.post('/ai/embedding/hinweis/ablehnen', async (_req, res) => {
+  try {
+    await upsertSetting(EMBEDDING_HINWEIS_SETTING, true);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[settings] POST /ai/embedding/hinweis/ablehnen fehlgeschlagen:', err);
     res.status(500).json({ error: clientSafeError(err) });
   }
 });

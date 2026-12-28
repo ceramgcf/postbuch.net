@@ -144,11 +144,34 @@ function Wsl-Terminal([string]$befehl) {
     return $p.ExitCode
 }
 
+# Ohne WSL-Paket wartet der in Windows eingebaute Platzhalter wsl.exe bei jedem
+# Aufruf 60 Sekunden auf einen Tastendruck. Deshalb erst nach dem Paket sehen.
+function Wsl-Paket-Da {
+    $msi = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\MSI' -ErrorAction SilentlyContinue).InstallLocation
+    if ($msi -and (Test-Path -LiteralPath (Join-Path $msi 'wsl.exe'))) { return $true }
+    return [bool](Get-AppxPackage -Name 'MicrosoftCorporationII.WindowsSubsystemForLinux' -ErrorAction SilentlyContinue)
+}
+
 function Wsl-Version-Ok {
-    if (-not (Test-Path $WslExe)) { return $false }
+    if (-not (Test-Path $WslExe) -or -not (Wsl-Paket-Da)) { return $false }
     $ErrorActionPreference = 'Continue'
     $null = & $WslExe --version 2>$null
     return ($LASTEXITCODE -eq 0)
+}
+
+# curl.exe gehoert zu Windows und zeigt den Fortschritt. Kein Zeitlimit, solange
+# Daten kommen. Klappt es nicht (z. B. Proxy), laedt PowerShell ohne Anzeige.
+function Datei-Laden([string]$url, [string]$ziel) {
+    $ErrorActionPreference = 'Continue'
+    $curl = "$env:SystemRoot\System32\curl.exe"
+    if (Test-Path $curl) {
+        $p = Start-Process -FilePath $curl -NoNewWindow -Wait -PassThru -ArgumentList (
+            "--fail --location --progress-bar --connect-timeout 20 --speed-limit 1 --speed-time 60 --retry 3 -o `"$ziel`" `"$url`"")
+        Konsole-Zuruecksetzen
+        if ($p.ExitCode -eq 0) { return }
+        Info 'Neuer Versuch ueber PowerShell, ohne Fortschrittsanzeige ...'
+    }
+    Invoke-WebRequest -Uri $url -OutFile $ziel -UseBasicParsing -ErrorAction Stop
 }
 
 function Standby-Minuten {
@@ -567,7 +590,9 @@ function Lokalki-Restbytes {
     $ErrorActionPreference = 'Continue'
     $envText = (& $WslExe -d $Instanz -u root -- cat /root/postbuch/.env 2>$null) -join "`n"
     if ($envText -notmatch '(?m)^POSTBUCH_KI=lokal\s*$') { return 0 }
-    $kat = & $WslExe -d $Instanz -u root -- cat /root/postbuch/app/src/lib/llm/lokal-modelle.kv 2>$null
+    $katalog = 'lokal-modelle.kv'
+    if ($envText -match '(?m)^POSTBUCH_LOKALKI_WAHL=glimmer\s*$') { $katalog = 'lokal-modelle-glimmer.kv' }
+    $kat = & $WslExe -d $Instanz -u root -- cat "/root/postbuch/app/src/lib/llm/$katalog" 2>$null
     [long]$soll = 0
     foreach ($z in $kat) {
         $f = "$z".Split('|')
@@ -902,6 +927,41 @@ exit 42
     }
 }
 
+# Beendet sich ein Aufruf in der Frist, kommt sein Exit-Code zurueck, sonst $null.
+# Alle 20 Sekunden zeigt eine Zeile, dass es weitergeht.
+function Wsl-Mit-Frist([string]$argumente, [int]$sekunden) {
+    $p = Start-Process -FilePath $WslExe -ArgumentList $argumente -NoNewWindow -PassThru
+    $null = $p.Handle   # sonst bleibt ExitCode in PowerShell 5.1 leer
+    $uhr = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $p.WaitForExit(20000)) {
+        if ($uhr.Elapsed.TotalSeconds -ge $sekunden) {
+            try { $p.Kill() } catch { }
+            Konsole-Zuruecksetzen
+            return $null
+        }
+        Info "... noch dabei ($([int]$uhr.Elapsed.TotalSeconds) Sekunden)"
+    }
+    Konsole-Zuruecksetzen
+    return $p.ExitCode
+}
+
+# Starten zwei Aufrufe dieselbe Instanz im selben Augenblick, kann sich WSL
+# verklemmen: Jeder weitere Befehl wartet dann ohne Ende. Deshalb faehrt genau
+# ein Aufruf sie hoch, erst danach kommt das Wachhalten. Klemmt sie trotzdem,
+# wird nur diese Instanz beendet und neu gestartet.
+function Instanz-Hochfahren {
+    Info 'Starte die Linux-Instanz (meist wenige Sekunden) ...'
+    for ($versuch = 1; $versuch -le 3; $versuch++) {
+        $rc = Wsl-Mit-Frist "-d $Instanz -u root -- /bin/true" 120
+        if ($rc -eq 0) { return }
+        if ($versuch -eq 3) { break }
+        Hinweis 'Die Linux-Instanz antwortet nicht. Sie wird neu gestartet ...'
+        Stop-ScheduledTask -TaskName $Aufgabe -ErrorAction SilentlyContinue
+        $null = Wsl-Mit-Frist "--terminate $Instanz" 60
+    }
+    Abbruch 'Die Linux-Instanz startet nicht. Bitte Windows neu starten und denselben Befehl erneut eingeben.'
+}
+
 function Wachhalten-Einrichten {
     $task = Get-ScheduledTask -TaskName $Aufgabe -ErrorAction SilentlyContinue
     if (-not $task) {
@@ -947,6 +1007,7 @@ function Netzwerkfreigabe-Aendern([string]$wahl) {
         if ($wahl -eq 'an') {
             if (-not (Netz-Privat-Pruefen)) { Abbruch 'Netzwerkfreigabe nur in einem privaten Netzwerk.' }
             if (-not (Heimnetz-Einrichten)) { Abbruch 'Die Windows-Netzwerkeinstellung erlaubt die Freigabe nicht.' }
+            Instanz-Hochfahren
             Wachhalten-Einrichten
             Firewall-Setzen (Instanz-Ports)
             Heimnetz-Wahl-Speichern $true
@@ -996,6 +1057,7 @@ function Installation {
     if ((Test-Path $UninstallKey) -and -not ($WebPort -or $HttpPort -or $HttpsPort -or $Zielversion) -and
         (Windows-Verwaltungsmenue)) { return }
     $heimnetzGewuenscht = Heimnetz-Zustimmung
+    Info 'Pruefe WSL ...'
     if (-not $heimnetzGewuenscht) { Firewall-Entfernen }
 
     # -- 2. WSL -----------------------------------------------------------------
@@ -1003,13 +1065,15 @@ function Installation {
     # nicht. Deshalb das aktuelle WSL-Paket von Microsoft (GitHub) installieren,
     # sofern "wsl --version" nicht schon funktioniert.
     if (-not (Wsl-Version-Ok)) {
-        Info 'Lade WSL von Microsoft (github.com/microsoft/WSL) ...'
+        Info 'WSL fehlt noch und wird jetzt eingerichtet (Linux-Unterbau von Microsoft).'
         $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
         $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/microsoft/WSL/releases/latest' -Headers @{ 'User-Agent' = 'postbuch.net-installer' }
         $asset = $rel.assets | Where-Object { $_.name -like "*.$arch.msi" } | Select-Object -First 1
         if (-not $asset) { Abbruch 'WSL-Paket nicht gefunden. Bitte spaeter erneut versuchen.' }
         $msi = Join-Path $env:TEMP $asset.name
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $msi -UseBasicParsing
+        Info "Lade WSL von Microsoft (github.com/microsoft/WSL), $([math]::Round($asset.size / 1MB)) MB ..."
+        Datei-Laden $asset.browser_download_url $msi
+        Info 'Pruefe und installiere WSL (meist unter einer Minute) ...'
         if ($asset.digest -match '^sha256:([0-9a-f]{64})$') {
             if ((Get-FileHash $msi -Algorithm SHA256).Hash.ToLower() -ne $Matches[1]) {
                 Remove-Item $msi -Force; Abbruch 'Pruefsumme des WSL-Pakets stimmt nicht.'
@@ -1025,9 +1089,11 @@ function Installation {
         Ok 'WSL installiert.'
     }
 
+    Info 'Pruefe die Windows-Funktion fuer virtuelle Maschinen ...'
     $vmp = Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform
     if ($vmp.State -ne 'Enabled') {
-        $null = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart -All
+        Info 'Schalte sie ein (kann einige Minuten dauern) ...'
+        $null = Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -NoRestart -All -WarningAction SilentlyContinue
         Write-Host ""
         Hinweis 'Windows muss einmal neu starten, damit WSL laeuft.'
         Info    'Danach PowerShell wieder "Als Administrator" oeffnen und denselben Befehl erneut eingeben.'
@@ -1053,12 +1119,23 @@ function Installation {
 
     # systemd betreibt Docker. WSL-Interop ist fuer den Betrieb nicht erforderlich.
     Instanz-Konfigurieren
+    Instanz-Hochfahren
     Wachhalten-Einrichten
-    Info 'Bereite die Linux-Instanz vor (bis zu zwei Minuten ohne weitere Ausgabe) ...'
+    Info 'Bereite die Linux-Instanz vor (meist unter einer Minute) ...'
     $rc = Wsl-Bash @'
 set -e
-timeout 90 systemctl is-system-running --wait >/dev/null 2>&1 || true
-command -v curl >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates; }
+( s=0; while sleep 20 </dev/null >/dev/null 2>&1; do s=$((s+20)); echo "  ... noch dabei ($s Sekunden)"; done ) </dev/null &
+anzeige=$!
+trap 'kill "$anzeige" 2>/dev/null || true' EXIT
+timeout 180 systemctl is-system-running --wait >/dev/null 2>&1 || true
+# Stockt eine Verbindung zum Paketserver, wartet apt sonst jedes Mal 30 Sekunden.
+printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "15";' 'Acquire::https::Timeout "15";' \
+    'Acquire::http::Pipeline-Depth "0";' > /etc/apt/apt.conf.d/80postbuch
+if ! command -v curl >/dev/null; then
+    echo "  Lade noch fehlende Linux-Pakete (curl) ..."
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates >/dev/null
+fi
 '@
     if ($rc -ne 0) { Abbruch "Vorbereitung der Instanz fehlgeschlagen ($rc)." }
     Ok 'Instanz vorbereitet.'
@@ -1124,9 +1201,10 @@ command -v curl >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninterac
         $neuGestartet = $true
         # Der WSL-Neustart hat auch das Wachhalten beendet; ohne es faehrt die
         # Instanz im Leerlauf herunter und der Modell-Download bleibt stehen.
+        Instanz-Hochfahren
         Wachhalten-Einrichten
         Info 'Warte, bis die Linux-Instanz wieder bereit ist ...'
-        $null = Wsl-Bash 'timeout 90 systemctl is-system-running --wait >/dev/null 2>&1 || true'
+        $null = Wsl-Bash 'timeout 180 systemctl is-system-running --wait >/dev/null 2>&1 || true'
         Write-Host ""
         Info 'Weiter geht es in der Linux-Instanz mit dem Einrichtungsdialog.'
         Write-Host ""

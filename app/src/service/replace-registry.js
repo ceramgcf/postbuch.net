@@ -1,96 +1,87 @@
 /**
- * service/replace-registry.js — Schmale In-Memory-Registry für Scanner-Ersetzungen.
+ * service/replace-registry.js – Zuordnung von Scans zu Ersetzungsaufträgen.
  *
- * Wenn der Benutzer im Import-Screen im Replace-Modus einen Scan auslöst, wird
- * VOR dem Scanner-Aufruf eine "Pending-Replace"-Reservierung angelegt. Sobald
- * der Cleaner den fertigen Scan registriert (POST /webhooks/scan-registered)
- * konsumiert die Webhook-Route die Reservierung und merkt sich, dass dieser
- * konkrete jobId für den Austausch der OneDrive-Datei einer existierenden
- * Postbuch-PostID gedacht ist. Beim nachgelagerten /scan-complete-Webhook
- * verzweigt die Route dann in `replacePdf()` statt in die normale Pipeline.
+ * Löst der Benutzer im Ersetzen-Modus einen Scan aus, vergibt die App eine
+ * zufällige Kennung und gibt sie dem Scan-Dienst mit. Der schreibt sie in den
+ * Dateinamen (`…_ers-<kennung>.pdf`), und der Cleaner meldet genau diesen Namen
+ * an /scan-registered und /scan-complete. Der Dateiname entscheidet also allein,
+ * welcher Scan welches Dokument ersetzt: Ein gleichzeitiger fremder Scan kann
+ * die Zuordnung nicht übernehmen, ein wiederholter Versuch des Cleaners findet
+ * sie wieder, und ein Scanner, der erst nach dem Zeitlimit fertig wird, auch.
  *
- * Entscheidungen:
- *   • Single-Slot statt Queue – das System ist im Wesentlichen single-user
- *     und der physische Scanner verarbeitet ohnehin nur einen Auftrag gleichzeitig.
- *     Eine zweite Reservierung verdrängt eine ältere (mit Log).
- *   • TTL: 10 Minuten. Ein nicht konsumierter Eintrag verfällt automatisch.
- *   • Persistenz: keine. Bei App-Neustart geht der Reservierungsstand verloren —
- *     ein laufender Scan würde dann als normales Dokument verarbeitet, nicht
- *     als Replace. Dieses Risiko ist akzeptabel.
+ * Die Kennung gilt bis zum Ablauf ihrer Frist, nicht nur für einen Scan: Wer
+ * dasselbe Dokument erneut scannt, während der erste Scan noch läuft, bekommt
+ * dieselbe Kennung, und beide Dateien gehören zum selben Dokument.
+ *
+ * Die PostID steht bewusst nicht im Dateinamen: Nur eine hier hinterlegte
+ * Kennung berechtigt zum Ersetzen.
+ *
+ * Der Stand liegt nur im Speicher. Nach einem Neustart der App läuft ein noch
+ * offener Ersetzen-Scan als neues Dokument weiter.
  */
 
-const PENDING_TTL_MS = 10 * 60 * 1000; // 10 Minuten
-const JOB_TTL_MS = 60 * 60 * 1000;     // 1 Stunde – falls scan-complete nie kommt
+import { randomBytes } from 'node:crypto';
 
-let pendingReplace = null;             // { postid, expiresAt } | null
-const replaceJobs = new Map();          // jobId → { postid, expiresAt }
+const TTL_MS = 24 * 60 * 60 * 1000; // deckt lange Texterkennung und Wiederholungen ab
+const KENNUNG_RE = /_ers-([0-9a-f]{16})(?:_\d+)?\.pdf$/i;
 
-/**
- * Reserviert die nächste eingehende Scan-Datei für einen Replace-Vorgang.
- * Eine bereits aktive Reservierung wird überschrieben.
- */
-export function setPendingReplace(postid) {
-  if (pendingReplace && pendingReplace.postid !== postid) {
-    console.warn(`[replace-registry] Pending Replace überschrieben: ${pendingReplace.postid} → ${postid}`);
+const nachKennung = new Map(); // kennung → { postid, expiresAt }
+const nachDatei = new Map();   // dateiname → { kennung, expiresAt } (Scan-Dienst ohne Kennung im Namen)
+const erledigt = new Map();    // dateiname → { jobId, expiresAt }
+
+const gueltig = (eintrag) => !!eintrag && Date.now() <= eintrag.expiresAt;
+
+/** Legt eine Ersetzung an; für dieselbe PostID bleibt eine offene Kennung bestehen. */
+export function reserviereErsetzung(postid) {
+  for (const [kennung, e] of nachKennung) {
+    if (e.postid === postid && gueltig(e)) {
+      e.expiresAt = Date.now() + TTL_MS;
+      return kennung;
+    }
   }
-  pendingReplace = { postid, expiresAt: Date.now() + PENDING_TTL_MS };
+  const kennung = randomBytes(8).toString('hex');
+  nachKennung.set(kennung, { postid, expiresAt: Date.now() + TTL_MS });
+  return kennung;
 }
 
-/**
- * Konsumiert die aktive Reservierung (löscht sie) und gibt die postid zurück
- * oder null, wenn keine aktive (oder eine abgelaufene) Reservierung vorliegt.
- */
-export function consumePendingReplace() {
-  if (!pendingReplace) return null;
-  if (Date.now() > pendingReplace.expiresAt) {
-    pendingReplace = null;
-    return null;
-  }
-  const { postid } = pendingReplace;
-  pendingReplace = null;
-  return postid;
+/** Koppelt eine Datei an die Ersetzung, deren Name die Kennung nicht trägt. */
+export function koppleDatei(dateiname, kennung) {
+  if (typeof dateiname !== 'string' || !dateiname || KENNUNG_RE.test(dateiname)) return;
+  if (nachKennung.has(kennung)) nachDatei.set(dateiname, { kennung, expiresAt: Date.now() + TTL_MS });
 }
 
-export function clearPendingReplace() {
-  pendingReplace = null;
+function kennungAus(dateiname) {
+  if (typeof dateiname !== 'string') return null;
+  const m = KENNUNG_RE.exec(dateiname);
+  if (m) return m[1].toLowerCase();
+  const e = nachDatei.get(dateiname);
+  return gueltig(e) ? e.kennung : null;
 }
 
-export function getPendingReplace() {
-  if (!pendingReplace) return null;
-  if (Date.now() > pendingReplace.expiresAt) {
-    pendingReplace = null;
-    return null;
-  }
-  return pendingReplace.postid;
+/** PostID, deren Datei dieser Scan ersetzt, oder null. Verbraucht nichts. */
+export function ersetzungFuer(dateiname) {
+  const e = nachKennung.get(kennungAus(dateiname));
+  return gueltig(e) ? e.postid : null;
 }
 
-/**
- * Markiert einen konkreten jobId als Replace-Auftrag für eine postid.
- * Wird in /webhooks/scan-registered direkt nachdem der Job angelegt wurde gesetzt.
- */
-export function markReplaceJob(jobId, postid) {
-  if (!jobId || !postid) return;
-  replaceJobs.set(jobId, { postid, expiresAt: Date.now() + JOB_TTL_MS });
+/** Trägt der Name eine Ersetzen-Kennung, die hier nicht (mehr) bekannt ist? */
+export function istUnbekannteErsetzung(dateiname) {
+  return typeof dateiname === 'string' && KENNUNG_RE.test(dateiname) && !ersetzungFuer(dateiname);
 }
 
-/**
- * Prüft, ob ein eingehender Scan-Complete-Webhook zu einem Replace-Auftrag
- * gehört. Konsumiert den Eintrag (one-shot). Gibt postid oder null zurück.
- */
-export function consumeReplaceJob(jobId) {
-  if (!jobId) return null;
-  const entry = replaceJobs.get(jobId);
-  if (!entry) return null;
-  replaceJobs.delete(jobId);
-  if (Date.now() > entry.expiresAt) return null;
-  return entry.postid;
+/** Der Austausch ist vollzogen: Wiederholungen derselben Datei erkennen. */
+export function schliesseErsetzungAb(dateiname, jobId) {
+  erledigt.set(dateiname, { jobId, expiresAt: Date.now() + TTL_MS });
 }
 
-// Periodisches Aufräumen abgelaufener Job-Marker (klein gehalten, kein Crash bei stop)
+/** Job, der diese Datei schon ausgetauscht hat, oder null. */
+export function schonErsetzt(dateiname) {
+  const e = erledigt.get(dateiname);
+  return gueltig(e) ? e.jobId : null;
+}
+
 setInterval(() => {
-  const now = Date.now();
-  for (const [jobId, entry] of replaceJobs) {
-    if (now > entry.expiresAt) replaceJobs.delete(jobId);
+  for (const karte of [nachKennung, nachDatei, erledigt]) {
+    for (const [k, e] of karte) if (!gueltig(e)) karte.delete(k);
   }
-  if (pendingReplace && now > pendingReplace.expiresAt) pendingReplace = null;
 }, 5 * 60 * 1000).unref?.();

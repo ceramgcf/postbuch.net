@@ -65,12 +65,17 @@ export async function loeseHerkunftAuf(client, person, kostentraeger, geloeschte
 
   if (zielPeriode != null) {
     const ziel = await client.query(
-      `UPDATE abrechnungsperiode_buch SET ursprungsperiode = NULL
+      `SELECT ursprungsperiode AS alt FROM abrechnungsperiode_buch
        WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND ursprungsperiode IS NOT NULL
-       RETURNING ursprungsperiode AS alt`,
+       FOR UPDATE`,
       [person, kostentraeger, zielPeriode]
     );
     if (ziel.rows.length > 0) {
+      await client.query(
+        `UPDATE abrechnungsperiode_buch SET ursprungsperiode = NULL
+         WHERE person = $1 AND kostentraeger = $2 AND periode = $3`,
+        [person, kostentraeger, zielPeriode]
+      );
       appLog('INFO', 'abrechnungsperiode',
         `Herkunft entfällt: Zielperiode ${zielPeriode} (bisher aus ${ziel.rows[0].alt}) übernimmt Rechnungen aus Periode ${geloeschtePeriode}`,
         { entity: 'abrechnungsperiode', entityId });
@@ -157,6 +162,23 @@ export async function entferneInaktiveSessionZiele(client, person, kostentraeger
      WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND NOT aktiv`,
     [person, kostentraeger, periode]
   );
+}
+
+/**
+ * Hängt alle Anpinnungen einer Periode auf eine andere um, bevor die Periode
+ * gelöscht wird (die FK ist RESTRICT). Gibt die Dokumente zurück, damit das
+ * Rückgängigmachen genau diese zurückholt.
+ *
+ * @returns {Promise<string[]>} postids der umgehängten Anpinnungen
+ */
+async function haengePinsUm(client, person, kostentraeger, von, nach) {
+  const r = await client.query(
+    `UPDATE dokument_pin SET periode = $1
+     WHERE person = $2 AND kostentraeger = $3 AND periode = $4
+     RETURNING postid`,
+    [nach, person, kostentraeger, von]
+  );
+  return r.rows.map((zeile) => zeile.postid);
 }
 
 /**
@@ -296,6 +318,33 @@ export async function setPeriodeStatus({ person, kostentraeger, periode, targetS
         [person, periode]
       );
     }
+    // Anpinnungen folgen dem Status in beide Richtungen; `eingereicht_am`
+    // kennzeichnet, was schon einmal eingereicht war.
+    if (currentStatus === 'SUBMITTED' && targetStatus === 'COLLECTING') {
+      await client.query(
+        `UPDATE dokument_pin SET status = 'VORGEMERKT'
+         WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND status = 'EINGEREICHT'`,
+        [person, kostentraeger, periode]
+      );
+    }
+    if (currentStatus === 'COLLECTING' && targetStatus === 'SUBMITTED') {
+      await client.query(
+        `UPDATE dokument_pin SET status = 'EINGEREICHT'
+         WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND status = 'VORGEMERKT'
+           AND eingereicht_am IS NOT NULL`,
+        [person, kostentraeger, periode]
+      );
+      const offenePins = await client.query(
+        `SELECT 1 FROM dokument_pin
+         WHERE person = $1 AND kostentraeger = $2 AND periode = $3 AND status = 'VORGEMERKT' LIMIT 1`,
+        [person, kostentraeger, periode]
+      );
+      if (offenePins.rows.length > 0) {
+        const err = new Error('An dieser Periode sind Dokumente angepinnt, die noch nicht eingereicht wurden. Einreichung nur über den Abrechnungsassistenten möglich.');
+        err.code = 'PERIODE_HAT_VORMERKUNGEN';
+        throw err;
+      }
+    }
 
     await client.query('COMMIT');
     appLog('INFO', 'abrechnungsperiode',
@@ -384,7 +433,7 @@ export async function omitPeriode({ person, kostentraeger, periode }) {
  * Vor dem Löschen werden alle Rechnungen dieser Periode auf die
  * nächst-niedrigere COLLECTING umgebucht.
  *
- * Gibt Snapshot {deletedPeriode, movedPostIds, targetPeriode} zurück (für Undo).
+ * Gibt Snapshot {deletedPeriode, movedPostIds, targetPeriode, satz, movedKuerzungen, movedPins} zurück (für Undo).
  */
 export async function deleteHighestCollecting({ person, kostentraeger, periode }) {
   const client = await pool.connect();
@@ -393,7 +442,7 @@ export async function deleteHighestCollecting({ person, kostentraeger, periode }
     await sperrePerioden(client, [{ person, kostentraeger }]);
 
     const colls = await client.query(
-      `SELECT periode FROM abrechnungsperiode_buch
+      `SELECT periode, satz FROM abrechnungsperiode_buch
        WHERE person = $1 AND kostentraeger = $2 AND status = 'COLLECTING'
        ORDER BY periode DESC FOR UPDATE`,
       [person, kostentraeger]
@@ -429,6 +478,7 @@ export async function deleteHighestCollecting({ person, kostentraeger, periode }
       );
       movedKuerzungen = movedK.rows;
     }
+    const movedPins = await haengePinsUm(client, person, kostentraeger, highest, nextLower);
 
     await loeseHerkunftAuf(client, person, kostentraeger, highest, nextLower);
 
@@ -441,13 +491,15 @@ export async function deleteHighestCollecting({ person, kostentraeger, periode }
 
     await client.query('COMMIT');
     appLog('INFO', 'abrechnungsperiode',
-      `Höchste COLLECTING gelöscht: ${person}/${kostentraeger}/${highest} — ${moved.rows.length} Rg., ${movedKuerzungen.length} Prüfvormerkung(en) → Periode ${nextLower}`,
+      `Höchste COLLECTING gelöscht: ${person}/${kostentraeger}/${highest} – ${moved.rows.length} Rg., ${movedKuerzungen.length} Prüfvormerkung(en), ${movedPins.length} Anpinnung(en) → Periode ${nextLower}`,
       { entity: 'abrechnungsperiode', entityId: `${person}/${kostentraeger}/${highest}` });
     return {
       deletedPeriode: highest,
       movedPostIds: moved.rows.map(r => r.postid),
       targetPeriode: nextLower,
+      satz: colls.rows[0].satz,
       movedKuerzungen,
+      movedPins,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -462,7 +514,7 @@ export async function deleteHighestCollecting({ person, kostentraeger, periode }
  * Source darf COLLECTING oder OMITTED sein (für OMITTED-Merge).
  * Alle Rechnungen werden umgebucht, die Source-Periode wird gelöscht.
  *
- * Gibt Snapshot {mergedPeriode, movedPostIds, targetPeriode, sourceStatus} zurück (für Undo).
+ * Gibt Snapshot {mergedPeriode, movedPostIds, targetPeriode, sourceStatus, satz, movedKuerzungen, movedPins} zurück (für Undo).
  */
 export async function mergePerioden({ person, kostentraeger, sourcePeriode, targetPeriode }) {
   const client = await pool.connect();
@@ -471,7 +523,7 @@ export async function mergePerioden({ person, kostentraeger, sourcePeriode, targ
     await sperrePerioden(client, [{ person, kostentraeger }]);
 
     const src = await client.query(
-      `SELECT status FROM abrechnungsperiode_buch
+      `SELECT status, satz FROM abrechnungsperiode_buch
        WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
       [person, kostentraeger, sourcePeriode]
     );
@@ -517,6 +569,7 @@ export async function mergePerioden({ person, kostentraeger, sourcePeriode, targ
       );
       movedKuerzungen = movedK.rows;
     }
+    const movedPins = await haengePinsUm(client, person, kostentraeger, sourcePeriode, targetPeriode);
 
     await loeseHerkunftAuf(client, person, kostentraeger, sourcePeriode, targetPeriode);
 
@@ -529,14 +582,16 @@ export async function mergePerioden({ person, kostentraeger, sourcePeriode, targ
 
     await client.query('COMMIT');
     appLog('INFO', 'abrechnungsperiode',
-      `Merged (${sourceStatus}): ${person}/${kostentraeger}/${sourcePeriode} → ${targetPeriode} (${moved.rows.length} Rg., ${movedKuerzungen.length} Prüfvormerkung(en))`,
+      `Merged (${sourceStatus}): ${person}/${kostentraeger}/${sourcePeriode} → ${targetPeriode} (${moved.rows.length} Rg., ${movedKuerzungen.length} Prüfvormerkung(en), ${movedPins.length} Anpinnung(en))`,
       { entity: 'abrechnungsperiode', entityId: `${person}/${kostentraeger}/${sourcePeriode}` });
     return {
       mergedPeriode: sourcePeriode,
       movedPostIds: moved.rows.map(r => r.postid),
       targetPeriode,
       sourceStatus,
+      satz: src.rows[0].satz,
       movedKuerzungen,
+      movedPins,
     };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -554,7 +609,7 @@ export async function mergePerioden({ person, kostentraeger, sourcePeriode, targ
  *
  * Anwendung: wenn die User explizit "AP entfernen" wählen (gefährliche Option).
  *
- * Gibt Snapshot {deletedPeriode, clearedPostIds} zurück (für Undo).
+ * Gibt Snapshot {deletedPeriode, clearedPostIds, satz} zurück (für Undo).
  */
 export async function nullAPForCollectingPeriode({ person, kostentraeger, periode }) {
   const client = await pool.connect();
@@ -563,7 +618,7 @@ export async function nullAPForCollectingPeriode({ person, kostentraeger, period
     await sperrePerioden(client, [{ person, kostentraeger }]);
 
     const cur = await client.query(
-      `SELECT status FROM abrechnungsperiode_buch
+      `SELECT status, satz FROM abrechnungsperiode_buch
        WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
       [person, kostentraeger, periode]
     );
@@ -586,6 +641,16 @@ export async function nullAPForCollectingPeriode({ person, kostentraeger, period
         err.code = 'PKV_PRUEFUNG_OFFEN';
         throw err;
       }
+    }
+    const pins = await client.query(
+      `SELECT 1 FROM dokument_pin
+       WHERE person = $1 AND kostentraeger = $2 AND periode = $3 LIMIT 1`,
+      [person, kostentraeger, periode]
+    );
+    if (pins.rows.length > 0) {
+      const err = new Error('An dieser Periode sind Dokumente angepinnt. Bitte die Anpinnungen zuerst lösen oder die Periode auf eine andere umbuchen.');
+      err.code = 'PERIODE_HAT_ANPINNUNGEN';
+      throw err;
     }
 
     const periodeCol = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
@@ -611,6 +676,7 @@ export async function nullAPForCollectingPeriode({ person, kostentraeger, period
       { entity: 'abrechnungsperiode', entityId: `${person}/${kostentraeger}/${periode}` });
     return {
       deletedPeriode: periode,
+      satz: cur.rows[0].satz,
       clearedPostIds: cleared.rows.map(r => r.postid),
     };
   } catch (err) {
@@ -630,70 +696,113 @@ export async function nullAPForCollectingPeriode({ person, kostentraeger, period
  * Es entfällt beim Merge endgültig (siehe loeseHerkunftAuf) und bleibt nur im
  * Anwendungsprotokoll erhalten.
  */
-export async function restoreCollectingFromMerge({ person, kostentraeger, periode, postIds, status, movedKuerzungen }) {
+export async function restoreCollectingFromMerge({
+  person, kostentraeger, periode, postIds, status, movedKuerzungen, movedPins, satz,
+}) {
   const targetStatus = status === 'OMITTED' ? 'OMITTED' : 'COLLECTING';
+  const periodeCol = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
+  const rechnungen = Array.isArray(postIds) ? postIds : [];
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await sperrePerioden(client, [{ person, kostentraeger }]);
 
-    // Eine inzwischen zurückhaltende Periode derselben Nummer darf ein Undo nie
-    // überschreiben (ON CONFLICT unten würde ihren Status sonst ersetzen).
+    // Die Nummer kann inzwischen neu vergeben sein. Eine Periode mit anderem
+    // Status (eingereicht, abgeschlossen, zurückgehalten …) bleibt unberührt.
     const vorhanden = await client.query(
       `SELECT status FROM abrechnungsperiode_buch
        WHERE person = $1 AND kostentraeger = $2 AND periode = $3 FOR UPDATE`,
       [person, kostentraeger, periode]
     );
-    if (vorhanden.rows[0]?.status === 'WITHHELD') {
+    const vorhandenerStatus = vorhanden.rows[0]?.status;
+    if (vorhandenerStatus === 'WITHHELD') {
       throw new Error('Rückgängig nicht möglich: Die Periode hält inzwischen Rechnungen für die Beitragsrückerstattung zurück');
     }
+    if (vorhandenerStatus && vorhandenerStatus !== targetStatus) {
+      throw new Error(`Rückgängig nicht möglich: Periode ${periode} gibt es inzwischen mit dem Status ${anzeige(vorhandenerStatus)}`);
+    }
 
-    await client.query(
-      `INSERT INTO abrechnungsperiode_buch (person, kostentraeger, periode, status, satz)
-       SELECT $1, $2, $3, $4,
-              CASE $2::text
-                WHEN 'PKV' THEN p.pkv_satz
-                ELSE p.beihilfe_satz
-              END
-       FROM postbuch.mensch p WHERE p.kurzname = $1
-       ON CONFLICT (person, kostentraeger, periode) DO UPDATE SET status = $4`,
-      [person, kostentraeger, periode, targetStatus]
+    // Aktive Abrechnungssessions haben den Inhalt ihrer Perioden festgehalten.
+    const beruehrt = await client.query(
+      `SELECT DISTINCT ${periodeCol} AS periode FROM arztrechnung
+       WHERE postid = ANY($1::text[]) AND behandelte_person = $2 AND ${periodeCol} IS NOT NULL
+       UNION
+       SELECT periode FROM dokument_pin
+       WHERE postid = ANY($3::text[]) AND person = $2 AND kostentraeger = $4`,
+      [rechnungen, person, Array.isArray(movedPins) ? movedPins : [], kostentraeger]
     );
+    for (const p of new Set([periode, ...beruehrt.rows.map((r) => r.periode)])) {
+      await throwIfSessionLocked(client, person, kostentraeger, p);
+    }
 
-    if (Array.isArray(postIds) && postIds.length > 0) {
-      const periodeCol = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
-      // Rechnungen, die seither in eine zurückhaltende Periode gezogen sind,
-      // bleiben dort; das Undo betrifft nur die Sammelperioden.
+    if (!vorhandenerStatus) {
       await client.query(
-        `UPDATE arztrechnung a SET ${periodeCol} = $1
-         WHERE a.postid = ANY($2::text[]) AND a.behandelte_person = $3
-           AND NOT EXISTS (
-             SELECT 1 FROM abrechnungsperiode_buch w
-             WHERE w.person = $3 AND w.kostentraeger = $4 AND w.periode = a.${periodeCol}
-               AND w.status = 'WITHHELD'
-           )`,
-        [periode, postIds, person, kostentraeger]
+        `INSERT INTO abrechnungsperiode_buch (person, kostentraeger, periode, status, satz)
+         SELECT $1, $2, $3, $4,
+                CASE WHEN $5::boolean THEN $6::numeric
+                     WHEN $2::text = 'PKV' THEN p.pkv_satz
+                     ELSE p.beihilfe_satz
+                END
+         FROM postbuch.mensch p WHERE p.kurzname = $1`,
+        [person, kostentraeger, periode, targetStatus, satz !== undefined, satz ?? null]
       );
     }
 
-    // Exakt die im Snapshot enthaltenen Vormerkungen zurückhängen (Undo von
-    // Merge/Delete-highest). Kein Erraten — nur die übergebenen Schlüssel.
+    // Nur Rechnungen ohne Periode oder in einer Sammelperiode kehren zurück.
+    // Was seither eingereicht oder zurückgehalten wurde, bleibt dort.
+    let zurueck = 0;
+    if (rechnungen.length > 0) {
+      const r = await client.query(
+        `UPDATE arztrechnung a SET ${periodeCol} = $1
+         WHERE a.postid = ANY($2::text[]) AND a.behandelte_person = $3
+           AND (a.${periodeCol} IS NULL OR EXISTS (
+             SELECT 1 FROM abrechnungsperiode_buch w
+             WHERE w.person = $3 AND w.kostentraeger = $4 AND w.periode = a.${periodeCol}
+               AND w.status = 'COLLECTING'
+           ))`,
+        [periode, rechnungen, person, kostentraeger]
+      );
+      zurueck = r.rowCount;
+      if (zurueck === 0) {
+        throw new Error('Rückgängig nicht möglich: Die Rechnungen sind inzwischen eingereicht oder anders zugeordnet');
+      }
+    }
+
+    // Exakt die im Snapshot enthaltenen Vormerkungen und Anpinnungen
+    // zurückhängen, sofern sie noch in einer Sammelperiode stehen.
     let restoredKuerzungen = 0;
-    if (kostentraeger === 'PKV' && Array.isArray(movedKuerzungen) && movedKuerzungen.length > 0) {
+    if (kostentraeger === 'PKV' && Array.isArray(movedKuerzungen)) {
       for (const k of movedKuerzungen) {
         const r = await client.query(
-          `UPDATE beihilfe_kuerzung_pkv_pruefung
+          `UPDATE beihilfe_kuerzung_pkv_pruefung v
            SET periode = $1, vorherige_periode = NULL
-           WHERE eb_postid = $2 AND eb_subid = $3 AND kuerzung_id = $4 AND person = $5`,
+           WHERE eb_postid = $2 AND eb_subid = $3 AND kuerzung_id = $4 AND person = $5
+             AND EXISTS (
+               SELECT 1 FROM abrechnungsperiode_buch w
+               WHERE w.person = v.person AND w.kostentraeger = 'PKV' AND w.periode = v.periode
+                 AND w.status = 'COLLECTING')`,
           [periode, k.eb_postid, k.eb_subid, k.kuerzung_id, person]
         );
         restoredKuerzungen += r.rowCount;
       }
     }
+    let restoredPins = 0;
+    if (Array.isArray(movedPins) && movedPins.length > 0) {
+      const r = await client.query(
+        `UPDATE dokument_pin d SET periode = $1
+         WHERE d.postid = ANY($2::text[]) AND d.person = $3 AND d.kostentraeger = $4
+           AND EXISTS (
+             SELECT 1 FROM abrechnungsperiode_buch w
+             WHERE w.person = $3 AND w.kostentraeger = $4 AND w.periode = d.periode
+               AND w.status = 'COLLECTING')`,
+        [periode, movedPins, person, kostentraeger]
+      );
+      restoredPins = r.rowCount;
+    }
 
     await client.query('COMMIT');
     appLog('INFO', 'abrechnungsperiode',
-      `Restore (${targetStatus}): ${person}/${kostentraeger}/${periode} (${postIds?.length || 0} Rg., ${restoredKuerzungen} Prüfvormerkung(en))`,
+      `Restore (${targetStatus}): ${person}/${kostentraeger}/${periode} (${zurueck} von ${rechnungen.length} Rg., ${restoredKuerzungen} Prüfvormerkung(en), ${restoredPins} Anpinnung(en))`,
       { entity: 'abrechnungsperiode', entityId: `${person}/${kostentraeger}/${periode}` });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
@@ -721,6 +830,7 @@ export async function undoOmit({ person, kostentraeger, periode, autoCreatedPeri
     );
     if (cur.rows.length === 0) throw new Error('Periode nicht gefunden');
     if (cur.rows[0].status !== 'OMITTED') throw new Error('Nur AUSGELASSEN-Perioden können auf SAMMELT zurückgesetzt werden');
+    await throwIfSessionLocked(client, person, kostentraeger, periode);
 
     await client.query(
       `UPDATE abrechnungsperiode_buch SET status = 'COLLECTING'
@@ -729,13 +839,19 @@ export async function undoOmit({ person, kostentraeger, periode, autoCreatedPeri
     );
 
     if (Number.isInteger(autoCreatedPeriode)) {
-      // Nur löschen, wenn leer (keine Rechnungen) und COLLECTING
+      await throwIfSessionLocked(client, person, kostentraeger, autoCreatedPeriode);
+      // Nur löschen, wenn leer (keine Rechnungen, Anpinnungen, Prüfvormerkungen) und COLLECTING
       const periodeCol = kostentraeger === 'PKV' ? 'abrechnungsperiode_pkv' : 'abrechnungsperiode_beihilfe';
-      const rgCount = await client.query(
-        `SELECT 1 FROM arztrechnung WHERE behandelte_person = $1 AND ${periodeCol} = $2 LIMIT 1`,
-        [person, autoCreatedPeriode]
+      const inhalt = await client.query(
+        `SELECT 1 FROM arztrechnung WHERE behandelte_person = $1 AND ${periodeCol} = $2
+         UNION ALL
+         SELECT 1 FROM dokument_pin WHERE person = $1 AND kostentraeger = $3 AND periode = $2
+         UNION ALL
+         SELECT 1 FROM beihilfe_kuerzung_pkv_pruefung WHERE person = $1 AND kostentraeger = $3 AND periode = $2
+         LIMIT 1`,
+        [person, autoCreatedPeriode, kostentraeger]
       );
-      if (rgCount.rows.length === 0) {
+      if (inhalt.rows.length === 0) {
         await loeseHerkunftAuf(client, person, kostentraeger, autoCreatedPeriode, null);
         await entferneInaktiveSessionZiele(client, person, kostentraeger, autoCreatedPeriode);
         await client.query(

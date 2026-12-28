@@ -65,6 +65,24 @@ function zeile(id, label, lokal, detail, quelle, personen) {
 }
 
 /**
+ * Zugang von außen über den Cloudflare-Tunnel (service/zugang-extern.js).
+ *
+ * Auch ausgeschaltet bleibt die Zeile „draußen“: Solange der Zugang
+ * eingerichtet ist, liegt die Liste der freigegebenen E-Mail-Adressen bei
+ * Cloudflare und wird weiter abgeglichen. Erst nach vollständigem Entfernen
+ * verlässt hier nichts mehr das Haus.
+ */
+function tunnelZeile(z) {
+  const label = 'Zugang von außen';
+  const beiCloudflare = !!(z?.tunnelId || z?.dnsId || z?.appId || z?.policyId);
+  if (z?.aktiv) return zeile('tunnel', label, false, 'Cloudflare-Tunnel aktiv', 'tunnel');
+  if (z?.phase === 'einrichtung') return zeile('tunnel', label, false, 'Cloudflare-Tunnel startet', 'tunnel');
+  if (z?.phase === 'abbau' && beiCloudflare) return zeile('tunnel', label, false, 'Cloudflare – Entfernen unvollständig', 'tunnel');
+  if (beiCloudflare) return zeile('tunnel', label, false, 'aus – E-Mail-Liste bei Cloudflare', 'tunnel');
+  return zeile('tunnel', label, true, 'nicht aktiviert', 'tunnel');
+}
+
+/**
  * Baut den Bericht. Nur Booleans und Namen — siehe Auflagen im Kopf.
  *
  * @param {object} settings  Ergebnis von loadDynamicSettings()
@@ -145,6 +163,8 @@ export function cloudfreiBericht(settings, laufzeit = {}) {
   const duck = /(^|\.)duckdns\.org$/i.test(String(s.app_host || '').replace(/^https?:\/\//, '').split('/')[0].split(':')[0]);
   zeilen.push(zeile('dyndns', 'Dynamisches DNS', !duck,
     duck ? 'DuckDNS – meldet die WAN-IP' : 'nicht erkannt', 'dns'));
+
+  zeilen.push(tunnelZeile(s.tunnel_zustand));
 
   // ── Feeds von der Postbuch-Homepage ───────────────────────────────────────
   // Jeder neue ausgehende Kanal MUSS hier auftauchen, sonst lügt die Karte.

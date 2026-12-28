@@ -11,7 +11,7 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import { guardedFetch, readLimitedText, TIMEOUT_COMPLETION_MS, NetGuardError } from '../../net-guard.js';
-import { chatCompletionsUrl, embeddingsUrl, kannPdfEmpfangen, permanentError, LOKAL_ID } from '../registry.js';
+import { chatCompletionsUrl, embeddingsUrl, kannPdfEmpfangen, permanentError, LOKAL_ID, brauchtSchluessel } from '../registry.js';
 import {
   resolveReasoningEffort, learnReasoningCapability, istExtraktion, openaiExtraktionsEffort, openaiEffortAbgelehnt,
   extraktionsModus, lokalDenkFelder,
@@ -219,7 +219,7 @@ export async function callOpenAI(model, prompt, opts, provider) {
   // Lokale Provider (Ollama/LM Studio) laufen typischerweise ohne Auth; nur bei
   // gesetztem Key wird ein Bearer geschickt. Der Built-in OpenAI braucht ihn.
   const apiKey = provider?.apiKey;
-  if (!apiKey && provider?.id === 'openai') throw permanentError('OpenAI API-Key nicht konfiguriert');
+  if (!apiKey && brauchtSchluessel(provider)) throw permanentError(`API-Key für „${provider.label}“ nicht konfiguriert`);
 
   // Der Bestandsweg bleibt für nicht unterstützende Modelle unverändert. Für
   // OpenAI handeln wir die konkrete Modellunterstützung dynamisch aus.
@@ -312,9 +312,10 @@ export async function callOpenAI(model, prompt, opts, provider) {
   const modus = extraktion ? extraktionsModus(provider?.id, model, zweck) : null;
   let reasoningEffort;
   let reasoningProbe = false;
-  // Die eingebaute lokale KI kennt kein reasoning_effort, nur Denken an/aus
-  // (siehe lokalDenkFelder): sie denkt immer, auch bei denkenden Zwecken.
-  const lokalFelder = provider?.id === LOKAL_ID ? lokalDenkFelder(modus) : null;
+  // Die eingebaute lokale KI bekommt feste Felder je Modell (siehe
+  // lokalDenkFelder): sie denkt immer, auch bei denkenden Zwecken.
+  const lokalFelder = provider?.id === LOKAL_ID
+    ? lokalDenkFelder(modus, { denkart: provider.denkart, kurz: Number.isFinite(maxTokens) }) : null;
   if (lokalFelder) {
     reasoningEffort = undefined;
   } else if (extraktion) {
@@ -358,6 +359,7 @@ export async function callOpenAI(model, prompt, opts, provider) {
   }
   if (!response.ok) {
     throw new NetGuardError(`${provider?.label || 'OpenAI'} API ${response.status}: ${text.slice(0, 300)}`, {
+      status: response.status,
       zielIstPrivat: provider?.allowPrivate === true,
     });
   }
@@ -389,7 +391,7 @@ export async function callOpenAI(model, prompt, opts, provider) {
  */
 export async function fetchOpenAIEmbedding(model, inputText, provider) {
   const apiKey = provider?.apiKey;
-  if (!apiKey && provider?.id === 'openai') throw permanentError('OpenAI API-Key nicht konfiguriert');
+  if (!apiKey && brauchtSchluessel(provider)) throw permanentError(`API-Key für „${provider.label}“ nicht konfiguriert`);
 
   const headers = { 'content-type': 'application/json' };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;

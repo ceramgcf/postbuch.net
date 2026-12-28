@@ -62,7 +62,9 @@ async function persistAgentActions(messageId, performed = [], pending = [], writ
 
 // Max. 1 laufende Chat-Anfrage pro Nutzer — verhindert, dass ein Nutzer beliebig
 // viele parallele Agent-Läufe (inkl. Subprozess-Spawns im Abo-Pfad) anstößt.
-const activeChatUsers = new Set();
+// Der Wert ist die Kennung des Laufs: Nach einem Abbruch darf der Nutzer sofort
+// neu fragen, und der auslaufende alte Lauf gibt nur seine eigene Sperre frei.
+const activeChatUsers = new Map();
 
 // GET /api/chat/conversations — Liste aller Konversationen des eingeloggten Users
 router.get('/conversations', async (req, res) => {
@@ -210,7 +212,11 @@ router.post('/conversations/:id/messages', async (req, res) => {
   if (activeChatUsers.has(username)) {
     return res.status(429).json({ error: 'Es läuft bereits eine Chat-Anfrage für diesen Nutzer. Bitte warten.' });
   }
-  activeChatUsers.add(username);
+  const lauf = Symbol('chat-lauf');
+  activeChatUsers.set(username, lauf);
+  const sperreFreigeben = () => {
+    if (activeChatUsers.get(username) === lauf) activeChatUsers.delete(username);
+  };
 
   // Bricht der Client die Verbindung ab (Reload, Tab-Wechsel, Netzabbruch),
   // muss der laufende Agent-Lauf sofort abgebrochen und der Nutzer-Lock
@@ -218,10 +224,12 @@ router.post('/conversations/:id/messages', async (req, res) => {
   // gehalten und jede neue Nachricht des Nutzers läuft in ein 429.
   const abortController = new AbortController();
   let finished = false; // true, sobald der reguläre Abschluss (finally) läuft
-  req.on('close', () => {
+  // Am Response, nicht am Request: der Request schließt, sobald sein Body
+  // gelesen ist, und meldet einen späteren Verbindungsabbruch nicht mehr.
+  res.on('close', () => {
     if (finished) return;
     abortController.abort();
-    activeChatUsers.delete(username);
+    sperreFreigeben();
   });
 
   // SSE-Header
@@ -238,22 +246,22 @@ router.post('/conversations/:id/messages', async (req, res) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  // User-Nachricht persistieren
-  await query(
-    `INSERT INTO postbuch.chat_messages (conversation_id, role, content) VALUES ($1, 'user', $2)`,
-    [convId, message.trim()]
-  );
-
-  // Konversationsverlauf für Kontext laden
-  const historyR = await query(
-    `SELECT role, content FROM postbuch.chat_messages
-     WHERE conversation_id = $1 AND role IN ('user','assistant')
-     ORDER BY created_at DESC LIMIT 12`,
-    [convId]
-  );
-  const history = historyR.rows.reverse().slice(0, -1); // neueste zuerst, dann umkehren; letztes = aktuelle Frage
-
   try {
+    // User-Nachricht persistieren
+    await query(
+      `INSERT INTO postbuch.chat_messages (conversation_id, role, content) VALUES ($1, 'user', $2)`,
+      [convId, message.trim()]
+    );
+
+    // Konversationsverlauf für Kontext laden
+    const historyR = await query(
+      `SELECT role, content FROM postbuch.chat_messages
+       WHERE conversation_id = $1 AND role IN ('user','assistant')
+       ORDER BY created_at DESC LIMIT 12`,
+      [convId]
+    );
+    const history = historyR.rows.reverse().slice(0, -1); // neueste zuerst, dann umkehren; letztes = aktuelle Frage
+
     const result = await runChatAgent(
       message.trim(),
       history,
@@ -265,6 +273,14 @@ router.post('/conversations/:id/messages', async (req, res) => {
       abortController.signal,
       { onThinking: (text) => send('thinking', { text }) },
     );
+
+    // Kurz vor Schluss abgebrochen: Bereits ausgeführte Änderungen hält der
+    // catch-Zweig fest, die Antwort selbst wollte der Nutzer nicht mehr.
+    if (abortController.signal.aborted) {
+      throw Object.assign(new Error('Anfrage abgebrochen'), {
+        performedActions: result.performedActions, pendingActions: result.pendingActions,
+      });
+    }
 
     // Assistent-Antwort persistieren
     const msgR = await query(
@@ -349,7 +365,7 @@ router.post('/conversations/:id/messages', async (req, res) => {
         const noteR = await query(
           `INSERT INTO postbuch.chat_messages (conversation_id, role, content)
            VALUES ($1, 'assistant', $2) RETURNING id`,
-          [convId, '_(Der Lauf wurde unterbrochen — die folgenden bereits vorgenommenen Änderungen können hier rückgängig gemacht werden.)_'],
+          [convId, '_(Der Lauf wurde unterbrochen – die folgenden bereits vorgenommenen Änderungen können hier rückgängig gemacht werden.)_'],
         );
         const noteRows = await persistAgentActions(noteR.rows[0].id, partialPerformed, partialPending);
         if (!abortController.signal.aborted) send('actions', { message_id: noteR.rows[0].id, actions: noteRows });
@@ -366,7 +382,7 @@ router.post('/conversations/:id/messages', async (req, res) => {
     }
   } finally {
     finished = true;
-    activeChatUsers.delete(username);
+    sperreFreigeben();
     res.end();
   }
 });
@@ -388,17 +404,17 @@ router.post('/messages/:id/confirm', async (req, res) => {
     if (!(await messageOwned(messageId, req.session.username, req.session.role === 'admin'))) {
       return res.status(404).json({ error: 'Nachricht nicht gefunden' });
     }
-    const pendR = await query(
-      `SELECT id, exec_payload FROM postbuch.chat_agent_action
-       WHERE message_id = $1 AND status = 'pending' AND action_type <> 'request_write_mode' ORDER BY seq`,
-      [messageId],
-    );
-    if (pendR.rows.length === 0) {
-      return res.status(400).json({ error: 'Keine offenen Aktionen zum Bestätigen' });
-    }
     // Alle vorgemerkten Aktionen in EINER Transaktion ausführen; das Ergebnis
     // liefert je Aktion die inverse Operation (undo_payload) für späteres Undo.
-    await withTransaction(async (db) => {
+    // Gelesen wird mit Zeilensperre: Ein zweiter Klick wartet und findet danach
+    // keine offenen Aktionen mehr.
+    const ausgefuehrt = await withTransaction(async (db) => {
+      const pendR = await db(
+        `SELECT id, exec_payload FROM postbuch.chat_agent_action
+         WHERE message_id = $1 AND status = 'pending' AND action_type <> 'request_write_mode'
+         ORDER BY seq FOR UPDATE`,
+        [messageId],
+      );
       for (const row of pendR.rows) {
         const { undo } = await runAkteOp(row.exec_payload, db);
         await db(
@@ -407,7 +423,11 @@ router.post('/messages/:id/confirm', async (req, res) => {
           [undo ? JSON.stringify(undo) : null, row.id],
         );
       }
+      return pendR.rows.length;
     });
+    if (ausgefuehrt === 0) {
+      return res.status(400).json({ error: 'Keine offenen Aktionen zum Bestätigen' });
+    }
     res.json({ actions: await fetchActions(messageId) });
   } catch (err) {
     console.error('[chat] POST /messages/:id/confirm error:', err);
@@ -441,22 +461,24 @@ router.post('/messages/:id/undo', async (req, res) => {
     if (!(await messageOwned(messageId, req.session.username, req.session.role === 'admin'))) {
       return res.status(404).json({ error: 'Nachricht nicht gefunden' });
     }
-    const doneR = await query(
-      `SELECT id, undo_payload FROM postbuch.chat_agent_action
-       WHERE message_id = $1 AND status = 'done' AND undo_payload IS NOT NULL
-       ORDER BY seq DESC`,
-      [messageId],
-    );
-    if (doneR.rows.length === 0) {
-      return res.status(400).json({ error: 'Nichts rückgängig zu machen' });
-    }
-    // Inverse Operationen in umgekehrter Reihenfolge, transaktional.
-    await withTransaction(async (db) => {
+    // Inverse Operationen in umgekehrter Reihenfolge, transaktional und wie beim
+    // Bestätigen mit Zeilensperre.
+    const zurueckgenommen = await withTransaction(async (db) => {
+      const doneR = await db(
+        `SELECT id, undo_payload FROM postbuch.chat_agent_action
+         WHERE message_id = $1 AND status = 'done' AND undo_payload IS NOT NULL
+         ORDER BY seq DESC FOR UPDATE`,
+        [messageId],
+      );
       for (const row of doneR.rows) {
         await runAkteOp(row.undo_payload, db);
         await db(`UPDATE postbuch.chat_agent_action SET status = 'undone' WHERE id = $1`, [row.id]);
       }
+      return doneR.rows.length;
     });
+    if (zurueckgenommen === 0) {
+      return res.status(400).json({ error: 'Nichts rückgängig zu machen' });
+    }
     res.json({ actions: await fetchActions(messageId) });
   } catch (err) {
     console.error('[chat] POST /messages/:id/undo error:', err);

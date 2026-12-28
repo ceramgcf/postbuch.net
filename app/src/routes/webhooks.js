@@ -22,7 +22,7 @@ import { timingSafeEqual } from 'crypto';
 import db from '../db.js';
 import { reiheDauerhaftEin } from '../jobs/pipeline-queue.js';
 import { replacePdf } from '../service/document-replace.js';
-import { consumePendingReplace, markReplaceJob, consumeReplaceJob } from '../service/replace-registry.js';
+import { ersetzungFuer, istUnbekannteErsetzung, schliesseErsetzungAb, schonErsetzt } from '../service/replace-registry.js';
 import { consumePendingHinweisByFile, markHinweisJob, consumeHinweisJob } from '../service/hinweis-registry.js';
 import * as tracker from '../jobs/tracker.js';
 import { scanAngemeldet } from '../jobs/scan-vorgang.js';
@@ -30,6 +30,60 @@ import { appLog } from '../app-log.js';
 import { blattAngemeldet, blattEingegangen, blattLeer } from '../service/stapel.js';
 
 const router = Router();
+
+// Dateiname → Job der ersten Anmeldung. Wiederholt der Cleaner eine Datei,
+// läuft derselbe Job weiter, statt dass je Versuch ein neuer entsteht.
+const angemeldet = new Map();
+
+/**
+ * Tauscht die Datei des Dokuments gegen den Scan aus. Antwortet erst mit dem
+ * Ergebnis: Der Cleaner löscht seine Eingabedatei bei 2xx, legt sie bei 422
+ * beiseite und wiederholt bei allem anderen.
+ *
+ * @returns {Promise<{ status: number, body: object }>}
+ */
+async function tauscheScanAus(filename, postid, jobId, pdfBuffer) {
+  try {
+    const result = await replacePdf(postid, pdfBuffer);
+    schliesseErsetzungAb(filename, jobId);
+    angemeldet.delete(filename);
+    tracker.complete(jobId, { mode: 'replace', ...result });
+    return { status: 200, body: { jobId, message: 'PDF ausgetauscht', mode: 'replace' } };
+  } catch (err) {
+    // Die Datei wird gerade geändert, etwa durch den vorigen Versuch derselben
+    // Datei nach dem Zeitlimit des Cleaners: später noch einmal.
+    if (err.statusCode === 409) return { status: 503, body: { error: err.message } };
+    console.error(`[webhooks] Scan-Replace fehlgeschlagen für ${postid}: ${err.message}`);
+    appLog('ERROR', 'webhooks', `Scan-Replace fehlgeschlagen: ${postid}: ${err.message}`,
+      { entity: 'postbuch', entityId: postid });
+    if (err.statusCode === 404 || err.statusCode === 422) {
+      // Dokument gelöscht oder kein Ablageziel: eine Wiederholung ändert nichts.
+      tracker.fail(jobId, err.message);
+      return { status: 422, body: { error: err.message } };
+    }
+    tracker.setStep(jobId, 1, `Austausch gescheitert, wird wiederholt: ${String(err.message).slice(0, 200)}`);
+    return { status: 503, body: { error: 'Austausch gescheitert, bitte wiederholen' } };
+  }
+}
+
+function offenerJob(dateiname) {
+  const jobId = angemeldet.get(dateiname);
+  if (!jobId) return null;
+  if (tracker.isActive(jobId)) return jobId;
+  angemeldet.delete(dateiname);
+  return null;
+}
+
+function merkeAnmeldung(dateiname, jobId) {
+  // Beendete Jobs brauchen keinen Eintrag mehr.
+  for (const [name, id] of angemeldet) if (!tracker.isActive(id)) angemeldet.delete(name);
+  angemeldet.set(dateiname, jobId);
+}
+
+function kopfzeile(wert, ersatz) {
+  const text = typeof wert === 'string' ? wert.trim() : '';
+  return text || ersatz;
+}
 
 /**
  * Vergleicht zwei Strings zeitkonstant (kein Längen-Leak, kein Early-Exit).
@@ -75,31 +129,34 @@ router.use(requireWebhookToken);
 
 // POST /api/webhooks/scan-registered — Cleaner meldet Scan-Eingang VOR OCR
 // Erstellt den Job sofort, damit er im Monitoring erscheint. Wenn der Benutzer
-// zuvor im Import-Screen einen Replace-Vorgang ausgelöst hat, wird hier die
-// Reservierung konsumiert und der Job als Replace-Auftrag markiert. /scan-complete
-// routet ihn dann in `replacePdf()` statt in die normale Pipeline.
+// im Import-Screen einen Ersetzen-Scan ausgelöst hat, trägt der Dateiname dessen
+// Kennung und der Job wird als Replace-Auftrag angelegt.
 //
-// Ein Blatt eines Dokumentenstapels wird VOR der Ersetzen-Reservierung erkannt,
-// damit es einem gleichzeitigen Ersetzen-Scan nie die Reservierung nimmt. Es
-// bekommt eine Blattkennung statt eines Verarbeitungsauftrags (service/stapel.js).
+// Ein Blatt eines Dokumentenstapels bekommt eine Blattkennung statt eines Verarbeitungsauftrags (service/stapel.js).
 router.post('/scan-registered', async (req, res) => {
   try {
     const filename = req.headers['x-filename'] || `scan_${Date.now()}.pdf`;
     const kennung = await blattAngemeldet(filename);
     if (kennung) return res.json({ jobId: kennung });
-    const replaceForPostId = consumePendingReplace();
+    const erledigterJob = schonErsetzt(filename);
+    if (erledigterJob) return res.json({ jobId: erledigterJob });
+    const replaceForPostId = ersetzungFuer(filename);
 
-    let jobId;
+    let jobId = offenerJob(filename);
+    if (jobId) return res.json({ jobId });
+
     if (replaceForPostId) {
       // Replace-Job: 2 Schritte (0 = Scan & OCR, 1 = OneDrive-Tausch)
       jobId = tracker.create('doc-replace', `Ersetzen ${replaceForPostId}: ${filename}`, 2);
       tracker.setStep(jobId, 0, 'Scan & OCR');
-      markReplaceJob(jobId, replaceForPostId);
       appLog('INFO', 'webhooks',
         `Scan registriert (Replace): ${filename} → ${replaceForPostId} (jobId: ${jobId})`,
         { entity: 'postbuch', entityId: replaceForPostId }
       );
     } else {
+      if (istUnbekannteErsetzung(filename)) {
+        appLog('WARN', 'webhooks', `Ersetzen-Scan ohne offenen Auftrag, läuft als neues Dokument: ${filename}`);
+      }
       // 11 Schritte: 0 = Scan & OCR (Cleaner), 1-10 = Pipeline
       jobId = tracker.create('doc-process', filename, 11);
       tracker.setStep(jobId, 0, 'Scan & OCR');
@@ -107,6 +164,7 @@ router.post('/scan-registered', async (req, res) => {
       appLog('INFO', 'webhooks', `Scan registriert: ${filename} (jobId: ${jobId})`);
       scanAngemeldet(filename, jobId);
     }
+    merkeAnmeldung(filename, jobId);
     res.json({ jobId });
   } catch (err) {
     console.error('POST /api/webhooks/scan-registered error:', err);
@@ -140,16 +198,18 @@ router.post('/scan-complete',
       }
 
       // ─── Sonderpfad: Replace-Auftrag ───
-      // Der zugehörige scan-registered-Aufruf hat den Job als Replace markiert.
-      // Statt der vollen Pipeline tauschen wir nur die OneDrive-Datei aus.
-      const replaceForPostId = xJobId ? consumeReplaceJob(xJobId) : null;
+      // Der Dateiname trägt die Kennung des Auftrags. Statt der vollen Pipeline
+      // wird nur die Datei in der Ablage ausgetauscht.
+      const erledigterJob = schonErsetzt(filename);
+      if (erledigterJob) return res.json({ jobId: erledigterJob, message: 'PDF bereits ausgetauscht', mode: 'replace' });
+      const replaceForPostId = ersetzungFuer(filename);
       if (replaceForPostId) {
         let replaceJobId = xJobId;
-        const activeJobs = tracker.listActive();
-        if (!activeJobs.find(j => j.id === replaceJobId)) {
+        if (!replaceJobId || !tracker.isActive(replaceJobId)) {
           // Job nicht mehr im Speicher (z. B. App-Neustart zwischen den Webhooks)
           // → neuen 1-Schritt-Job anlegen, damit der Verlauf konsistent bleibt.
           replaceJobId = tracker.create('doc-replace', `Ersetzen ${replaceForPostId}: ${filename}`, 1);
+          merkeAnmeldung(filename, replaceJobId);
         }
         tracker.setStep(replaceJobId, 1, 'Datei in der Ablage austauschen');
         appLog('INFO', 'webhooks',
@@ -157,18 +217,8 @@ router.post('/scan-complete',
           { entity: 'postbuch', entityId: replaceForPostId }
         );
 
-        replacePdf(replaceForPostId, pdfBuffer)
-          .then(result => tracker.complete(replaceJobId, { mode: 'replace', ...result }))
-          .catch(err => {
-            console.error(`[webhooks] Scan-Replace fehlgeschlagen für ${replaceForPostId}: ${err.message}`);
-            appLog('ERROR', 'webhooks',
-              `Scan-Replace fehlgeschlagen: ${replaceForPostId}: ${err.message}`,
-              { entity: 'postbuch', entityId: replaceForPostId }
-            );
-            tracker.fail(replaceJobId, err.message);
-          });
-
-        return res.json({ jobId: replaceJobId, message: 'PDF-Austausch gestartet', mode: 'replace' });
+        const { status, body } = await tauscheScanAus(filename, replaceForPostId, replaceJobId, pdfBuffer);
+        return res.status(status).json(body);
       }
 
       // ─── Normalpfad: KI-Pipeline ───
@@ -203,12 +253,20 @@ router.post('/scan-complete',
       // vor der KI-Analyse. Nur der echte Scan-Pfad setzt dieses Flag.
       // reiheDauerhaftEin sichert das PDF (fsync) und den Auftrag, bevor der
       // Cleaner seine Antwort bekommt. Phase 0 löscht den Puffer nach dem Upload.
-      await reiheDauerhaftEin({ pdfBuffer, filename, fromScanner: true, ...(userHinweis ? { userHinweis } : {}) }, jobId, stepOffset, {
-        onError: (err) => {
-          console.error(`[webhooks] Scan-Verarbeitung fehlgeschlagen für ${filename}: ${err.message}`);
-          appLog('ERROR', 'webhooks', `Scan-Verarbeitung fehlgeschlagen: ${filename}: ${err.message}`);
-        },
-      });
+      try {
+        await reiheDauerhaftEin({ pdfBuffer, filename, fromScanner: true, ...(userHinweis ? { userHinweis } : {}) }, jobId, stepOffset, {
+          onError: (err) => {
+            console.error(`[webhooks] Scan-Verarbeitung fehlgeschlagen für ${filename}: ${err.message}`);
+            appLog('ERROR', 'webhooks', `Scan-Verarbeitung fehlgeschlagen: ${filename}: ${err.message}`);
+          },
+        });
+      } catch (err) {
+        // Der Cleaner wiederholt die Datei; Job und Hinweis bleiben dafür erhalten.
+        merkeAnmeldung(filename, jobId);
+        markHinweisJob(jobId, userHinweis);
+        throw err;
+      }
+      angemeldet.delete(filename);
 
       res.json({ jobId, message: 'Verarbeitung gestartet' });
     } catch (err) {
@@ -220,11 +278,22 @@ router.post('/scan-complete',
 );
 
 // POST /api/webhooks/scan-aborted — Cleaner meldet, dass ein Scan verworfen wurde
-// (z.B. alle Seiten leer). Markiert den Job als fehlgeschlagen.
+// (z.B. alle Seiten leer) oder nicht verarbeitet werden kann (X-Fehler: 1, die
+// Datei liegt dann im Fehlerordner). Markiert den Job als fehlgeschlagen.
 router.post('/scan-aborted', async (req, res) => {
   try {
     const xJobId = (req.headers['x-job-id'] || '').trim();
-    const reason = req.headers['x-reason'] || 'Scan verworfen';
+    const reason = kopfzeile(req.headers['x-reason'], 'Scan verworfen');
+    const filename = kopfzeile(req.headers['x-filename'], null);
+    if (filename) angemeldet.delete(filename);
+    if (req.headers['x-fehler'] === '1') {
+      // Auch für ein Stapelblatt: nicht als leer vermerken, es fehlt wirklich.
+      // Den Stapel schließt seine Ruhezeit ab.
+      const meldung = `${reason}. Die Originaldatei ${filename || ''} liegt auf dem Server unter data/scans_pending/fehler.`;
+      if (xJobId) tracker.fail(xJobId, meldung);
+      appLog('ERROR', 'webhooks', `Scan nicht verarbeitbar: ${filename || 'unbekannt'}: ${meldung}`);
+      return res.json({ ok: true });
+    }
     if (!xJobId) {
       return res.status(400).json({ error: 'X-Job-Id fehlt' });
     }

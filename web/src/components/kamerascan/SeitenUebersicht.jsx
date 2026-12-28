@@ -173,7 +173,7 @@ export default function SeitenUebersicht({ seiten, aktivId, onReihenfolge, onEnt
           })}
         </div>
       </div>
-      <div className="px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1">
+      <div className="px-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] pt-1">
         {anzahl > 0 ? (
           <div className="grid grid-cols-3 gap-1">
             <WerkzeugKnopf icon={ArrowLeft} label="Nach vorn" onClick={() => onReihenfolge(verschiebe(seiten, ausgewaehlt, -1))} />

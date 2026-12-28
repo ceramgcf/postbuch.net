@@ -169,6 +169,145 @@ export async function reconcileReplacementFile({ postid, storageBackend, meta },
   if (r.rowCount !== 1) throw new Error(`Altzeile ${postid} für Datei-Reconciliation fehlt.`);
 }
 
+/** Eine Journalzeile zu Ende bringen. Schreibt das Ergebnis in `summary`. */
+async function bringeZuEnde(row, settings, onEbPending, summary) {
+  if (isJobActive(row.job_id)) return;
+  // Basis- und Spezialinsert des Dokuments sind vollständig committed; nur
+  // der bewusst separate EB-Matchingjob steht noch aus. Der Marker bleibt
+  // bis zu dessen Erfolg bestehen und ist damit eine persistente Outbox.
+  if (row.state === 'eb_pending' && row.db_storage_id) {
+    if (onEbPending) {
+      onEbPending(row.postid, row.job_id, {
+        korrekturAnweisung: row.eb_korrektur_anweisung || '',
+        modelTier: row.eb_model_tier || null,
+      });
+    }
+    summary.completed++;
+    return;
+  }
+  if (row.state === 'eb_complete') {
+    await acknowledgeEbComplete(row.job_id);
+    if (!row.replaced_storage_id) {
+      summary.completed++;
+      return;
+    }
+    // Mit ausstehender Duplikat-Altdatei fällt die weitere Behandlung in
+    // denselben Cleanup-Pfad wie db_complete.
+    row.state = 'db_complete';
+  }
+  const storage = getAdapter(row.storage_backend);
+  let meta;
+  try {
+    meta = await findeDatei(storage, row);
+  } catch (err) {
+    summary.unresolved++;
+    appLog('ERROR', 'pipeline-recovery',
+      `Unterbrochene Pipeline ${row.postid}: Ablage nicht prüfbar`,
+      { details: err.message, entity: 'postbuch', entityId: row.postid });
+    return;
+  }
+
+  // Vollständiger Haupt- UND Spezialinsert wurde vor dem Absturz bestätigt.
+  // Bei einer Duplikat-Ersetzung gehört auch das Aufräumen der ersetzten
+  // Altdatei zum persistenten Abschluss.
+  if (row.state === 'db_complete' && row.db_storage_id && meta?.id === row.db_storage_id) {
+    if (row.replacement_mode === 'duplicate' && row.replaced_storage_id
+        && row.replaced_storage_id !== row.db_storage_id) {
+      try {
+        await storage.moveToTrash(
+          row.replaced_storage_id,
+          `Ersetzt ${row.postid} ${row.replaced_filename || ''}`.trim(),
+        );
+      } catch (err) {
+        summary.unresolved++;
+        appLog('ERROR', 'pipeline-recovery',
+          `Ersetzte Altdatei ${row.postid} konnte nicht aufgeräumt werden`,
+          { details: err.message, entity: 'postbuch', entityId: row.postid });
+        return;
+      }
+    }
+    await clear(row.job_id);
+    summary.completed++;
+    return;
+  }
+
+  // Same-File-Moves können bei OneDrive dieselbe ID behalten. Trotzdem
+  // müssen Name, Link und Änderungszeit nach einem Crash zwischen MOVE und
+  // noteMoved abgeglichen werden; daher vor dem generischen Gleichheitsfall.
+  if (meta?.id && (row.state === 'move_intent' || row.state === 'moved')
+      && row.db_storage_id && row.replacement_mode === 'same_file') {
+    await reconcileReplacementFile({
+      postid: row.postid,
+      storageBackend: row.storage_backend,
+      meta,
+    });
+    await clear(row.job_id);
+    summary.completed++;
+    return;
+  }
+
+  // Wiederverarbeitung brach ab, bevor die alte Zeile gelöscht oder die
+  // Datei bewegt wurde. Das unveränderte Original bleibt gültig.
+  if ((row.state === 'prepared' || row.state === 'move_intent')
+      && row.db_storage_id && meta?.id === row.db_storage_id) {
+    await clear(row.job_id);
+    summary.completed++;
+    return;
+  }
+
+  if (!meta?.id) {
+    summary.unresolved++;
+    appLog('ERROR', 'pipeline-recovery',
+      `Unterbrochene Pipeline ${row.postid}: Datei nicht eindeutig auffindbar`,
+      { entity: 'postbuch', entityId: row.postid });
+    return;
+  }
+
+
+  // Eine Hauptzeile ohne db_complete kann nach einem Kill zwischen Basis-
+  // und Spezialinsert existieren. Nur im Zustand "moved" ist sie sicher
+  // eine von dieser Pipeline erzeugte Teilzeile; alte Ersetzungsziele in
+  // prepared/move_intent bleiben unangetastet.
+  if (row.state === 'moved' && row.db_storage_id && !row.replacement_mode) {
+    await pool.query('DELETE FROM postbuch.postbuch WHERE postid=$1', [row.postid]);
+  }
+
+  const reason = `Pipeline durch Prozessabbruch unterbrochen (${row.postid})`;
+  try {
+    await failedHandler.moveToFailed({
+      onedriveFileId: meta.id,
+      storageBackend: row.storage_backend,
+      reason,
+      detail: `Recovery aus Journalstatus ${row.state}`,
+      sourceJobId: row.job_id,
+      documentType: null,
+      settings,
+    });
+    await clear(row.job_id);
+    summary.failed++;
+    appLog('ERROR', 'pipeline-recovery', `${reason} → _failed verschoben`,
+      { entity: 'postbuch', entityId: row.postid });
+  } catch (err) {
+    summary.unresolved++;
+    const orphanId = err.storageMoved?.id || meta.id;
+    if (err.storageMoved?.id) {
+      await noteMoved(row.job_id, err.storageMoved.id, err.storageMoved.name || null)
+        .catch(() => {});
+    }
+    await failedHandler.recordOrphanedFailed({
+      onedriveFileId: orphanId,
+      reason,
+      detail: `Recovery aus Journalstatus ${row.state}`,
+      sourceJobId: row.job_id,
+      note: `_failed-Move fehlgeschlagen: ${err.message}`,
+      backend: row.storage_backend,
+    }).catch(() => {});
+    appLog('ERROR', 'pipeline-recovery',
+      `${reason}: _failed-Move fehlgeschlagen`,
+      { details: err.message, entity: 'postbuch', entityId: row.postid });
+  }
+}
+
 /** Verarbeitet ausschließlich persistierte Journalzeilen; kein Storage-Scan. */
 export async function recoverPending(settings, { onEbPending } = {}) {
   if (recoveryLaeuft) return { skipped: true };
@@ -199,139 +338,13 @@ export async function recoverPending(settings, { onEbPending } = {}) {
     // pro Zeile ab, unmittelbar bevor sie angefasst wird — nicht einmal vorab
     // für alle Zeilen zusammen.
     for (const row of rows) {
-      if (isJobActive(row.job_id)) continue;
-      // Basis- und Spezialinsert des Dokuments sind vollständig committed; nur
-      // der bewusst separate EB-Matchingjob steht noch aus. Der Marker bleibt
-      // bis zu dessen Erfolg bestehen und ist damit eine persistente Outbox.
-      if (row.state === 'eb_pending' && row.db_storage_id) {
-        if (onEbPending) {
-          onEbPending(row.postid, row.job_id, {
-            korrekturAnweisung: row.eb_korrektur_anweisung || '',
-            modelTier: row.eb_model_tier || null,
-          });
-        }
-        summary.completed++;
-        continue;
-      }
-      if (row.state === 'eb_complete') {
-        await acknowledgeEbComplete(row.job_id);
-        if (!row.replaced_storage_id) {
-          summary.completed++;
-          continue;
-        }
-        // Mit ausstehender Duplikat-Altdatei fällt die weitere Behandlung in
-        // denselben Cleanup-Pfad wie db_complete.
-        row.state = 'db_complete';
-      }
-      const storage = getAdapter(row.storage_backend);
-      let meta;
+      // Eine Zeile, die sich nicht abschließen lässt, hält die übrigen nicht auf.
       try {
-        meta = await findeDatei(storage, row);
+        await bringeZuEnde(row, settings, onEbPending, summary);
       } catch (err) {
         summary.unresolved++;
         appLog('ERROR', 'pipeline-recovery',
-          `Unterbrochene Pipeline ${row.postid}: Ablage nicht prüfbar`,
-          { details: err.message, entity: 'postbuch', entityId: row.postid });
-        continue;
-      }
-
-      // Vollständiger Haupt- UND Spezialinsert wurde vor dem Absturz bestätigt.
-      // Bei einer Duplikat-Ersetzung gehört auch das Aufräumen der ersetzten
-      // Altdatei zum persistenten Abschluss.
-      if (row.state === 'db_complete' && row.db_storage_id && meta?.id === row.db_storage_id) {
-        if (row.replacement_mode === 'duplicate' && row.replaced_storage_id
-            && row.replaced_storage_id !== row.db_storage_id) {
-          try {
-            await storage.moveToTrash(
-              row.replaced_storage_id,
-              `Ersetzt ${row.postid} ${row.replaced_filename || ''}`.trim(),
-            );
-          } catch (err) {
-            summary.unresolved++;
-            appLog('ERROR', 'pipeline-recovery',
-              `Ersetzte Altdatei ${row.postid} konnte nicht aufgeräumt werden`,
-              { details: err.message, entity: 'postbuch', entityId: row.postid });
-            continue;
-          }
-        }
-        await clear(row.job_id);
-        summary.completed++;
-        continue;
-      }
-
-      // Same-File-Moves können bei OneDrive dieselbe ID behalten. Trotzdem
-      // müssen Name, Link und Änderungszeit nach einem Crash zwischen MOVE und
-      // noteMoved abgeglichen werden; daher vor dem generischen Gleichheitsfall.
-      if ((row.state === 'move_intent' || row.state === 'moved')
-          && row.db_storage_id && row.replacement_mode === 'same_file') {
-        await reconcileReplacementFile({
-          postid: row.postid,
-          storageBackend: row.storage_backend,
-          meta,
-        });
-        await clear(row.job_id);
-        summary.completed++;
-        continue;
-      }
-
-      // Wiederverarbeitung brach ab, bevor die alte Zeile gelöscht oder die
-      // Datei bewegt wurde. Das unveränderte Original bleibt gültig.
-      if ((row.state === 'prepared' || row.state === 'move_intent')
-          && row.db_storage_id && meta?.id === row.db_storage_id) {
-        await clear(row.job_id);
-        summary.completed++;
-        continue;
-      }
-
-      if (!meta?.id) {
-        summary.unresolved++;
-        appLog('ERROR', 'pipeline-recovery',
-          `Unterbrochene Pipeline ${row.postid}: Datei nicht eindeutig auffindbar`,
-          { entity: 'postbuch', entityId: row.postid });
-        continue;
-      }
-
-
-      // Eine Hauptzeile ohne db_complete kann nach einem Kill zwischen Basis-
-      // und Spezialinsert existieren. Nur im Zustand "moved" ist sie sicher
-      // eine von dieser Pipeline erzeugte Teilzeile; alte Ersetzungsziele in
-      // prepared/move_intent bleiben unangetastet.
-      if (row.state === 'moved' && row.db_storage_id && !row.replacement_mode) {
-        await pool.query('DELETE FROM postbuch.postbuch WHERE postid=$1', [row.postid]);
-      }
-
-      const reason = `Pipeline durch Prozessabbruch unterbrochen (${row.postid})`;
-      try {
-        await failedHandler.moveToFailed({
-          onedriveFileId: meta.id,
-          storageBackend: row.storage_backend,
-          reason,
-          detail: `Recovery aus Journalstatus ${row.state}`,
-          sourceJobId: row.job_id,
-          documentType: null,
-          settings,
-        });
-        await clear(row.job_id);
-        summary.failed++;
-        appLog('ERROR', 'pipeline-recovery', `${reason} → _failed verschoben`,
-          { entity: 'postbuch', entityId: row.postid });
-      } catch (err) {
-        summary.unresolved++;
-        const orphanId = err.storageMoved?.id || meta.id;
-        if (err.storageMoved?.id) {
-          await noteMoved(row.job_id, err.storageMoved.id, err.storageMoved.name || null)
-            .catch(() => {});
-        }
-        await failedHandler.recordOrphanedFailed({
-          onedriveFileId: orphanId,
-          reason,
-          detail: `Recovery aus Journalstatus ${row.state}`,
-          sourceJobId: row.job_id,
-          note: `_failed-Move fehlgeschlagen: ${err.message}`,
-          backend: row.storage_backend,
-        }).catch(() => {});
-        appLog('ERROR', 'pipeline-recovery',
-          `${reason}: _failed-Move fehlgeschlagen`,
+          `Unterbrochene Pipeline ${row.postid}: Wiederaufnahme gescheitert`,
           { details: err.message, entity: 'postbuch', entityId: row.postid });
       }
     }

@@ -12,9 +12,9 @@ Ein erreichbares Sprachmodell ist Voraussetzung für die Dokumentverarbeitung. E
 Embeddings ergänzen die Suche nach dem Inhalt und die Duplikatprüfung.
 
 Für einen schnellen Einstieg genügt ein Entwicklerkonto mit kleinem Guthaben bei
-einem Anbieter von Sprachmodellen, etwa Anthropic oder OpenAI. Beide arbeiten mit
-vorab aufgeladenem Guthaben, das du in kleinen Beträgen aufladen kannst. Das ist
-keine Preisgarantie. Cloudfrei geht es mit einem lokalen
+einem Anbieter von Sprachmodellen, etwa Anthropic, OpenAI oder [Mistral](#mistral-ai) (mit
+Rechenzentren in der EU). Bei Anthropic und OpenAI lädst du vorab ein Guthaben
+in kleinen Beträgen auf. Das ist keine Preisgarantie. Cloudfrei geht es mit einem lokalen
 OpenAI-kompatiblen Chatmodell; die Embeddings liefert ohnehin der eingebaute
 Dienst.
 
@@ -25,8 +25,9 @@ Dienst.
 ## Provider
 
 Ein **Provider** ist eine API-Adresse plus ein Schlüssel plus eine Liste von
-Fähigkeiten. Drei Einträge sind eingebaut und lassen sich bearbeiten, aber nicht
-löschen: `anthropic`, `openai` und `bedrock`. Ein vierter, der **Eingebaute
+Fähigkeiten. Vier Cloud-Anbieter sind eingebaut und lassen sich bearbeiten, aber nicht
+löschen: Anthropic, OpenAI, Mistral AI und AWS Bedrock. Bei den ersten drei
+genügt es, den API-Schlüssel einzutragen. Ein weiterer Eintrag, der **Eingebaute
 Embedding-Dienst**, hat nichts Einstellbares: Er lässt sich nur testen und
 steht auf „nicht gewählt“, solange er nicht das Embedding-Modell ist. Ebenso
 fest ist die [**Lokale KI**](#eingebaute-lokale-ki); sie steht auf
@@ -41,12 +42,11 @@ Beim Anlegen hilft eine Vorlage:
 | AWS Bedrock       | Bedrock           | – (Region statt URL)                   |
 | Ollama            | OpenAI-kompatibel | `http://host.docker.internal:11434/v1` |
 | LM Studio         | OpenAI-kompatibel | `http://host.docker.internal:1234/v1`  |
-| Mistral AI        | OpenAI-kompatibel | `https://api.eu.mistral.ai/v1`         |
 | OpenRouter        | OpenAI-kompatibel | `https://openrouter.ai/api/v1`         |
 | Benutzerdefiniert | OpenAI-kompatibel | frei                                   |
 
-Für OpenAI gibt es keine Vorlage: Der eingebaute Provider `openai` deckt diesen
-Zugang bereits vollständig ab.
+Für OpenAI und Mistral gibt es keine Vorlage: Die eingebauten Provider decken
+diese Zugänge bereits vollständig ab.
 
 Die Adresse ist die **Basis-URL**, bei OpenAI-kompatiblen Diensten in der
 Regel bis einschließlich `/v1`. Die Endpunkte wie `/embeddings` oder
@@ -124,27 +124,40 @@ wiederholt: Die Kette geht gleich zum nächsten Modell weiter.
 
 ### Mistral AI
 
-Die Vorlage **Mistral AI** trägt den EU-Endpunkt von Mistral ein. Dort laufen die
-Modelle nur in Rechenzentren in der EU und im EFTA-Raum; Mistral berechnet dafür
-einen Aufpreis von 10 %. Wer darauf verzichten will, trägt stattdessen
-`https://api.mistral.ai/v1` ein. Nicht jedes Modell ist auf dem EU-Endpunkt
-verfügbar – **Testen** zeigt, welche es dort gibt.
+**Mistral AI** ist eingebaut. So richtest du es ein:
 
-Ein PDF nimmt Mistral nicht direkt entgegen. Die Vorlage schaltet deshalb
-**Bilder verstehen** ein: postbuch.net wandelt jedes Dokument in Seitenbilder
-um, und die Bildmodelle von Mistral (Mistral Small, Medium und Large sowie
-Ministral) sehen das Dokument so, wie es aussieht. Prompt-Caching und
-Embeddings (`mistral-embed`) sind ebenfalls eingeschaltet.
+1. Lege in der Konsole von Mistral (`console.mistral.ai`) einen API-Schlüssel an.
+2. Öffne unter ![Einstellungen-Symbol](icons/settings.svg)
+   **Einstellungen → KI** den Provider **Mistral AI**, trage den Schlüssel ein
+   und speichere.
+3. Klicke auf **Verbindung testen** und wähle danach die Modelle, zum Beispiel
+   über die [Empfehlungen](#empfehlungen).
 
-Die Fähigkeiten gelten für den ganzen Provider, nicht pro Modell. Reine
-Textmodelle wie Codestral oder die GLM-Modelle von Z.ai können keine Bilder
-lesen. Wer sie nutzen will, legt dafür einen zweiten Mistral-Provider ohne
-**Bilder verstehen** an.
+Voreingestellt ist der **EU-Endpunkt** von Mistral. Dort rechnen die Modelle nur
+in Rechenzentren in der EU und im EFTA-Raum; Mistral berechnet dafür einen
+Aufpreis von 10 %. Das gilt für die Verarbeitung der Anfragen, nicht für Konto-
+und Abrechnungsdaten. Wer darauf verzichten will, trägt als Basis-URL
+`https://api.mistral.ai/v1` ein.
+
+Ein PDF nimmt Mistral nicht direkt entgegen. postbuch.net wandelt deshalb jedes
+Dokument in Seitenbilder um; Bildmodelle wie Mistral 5 Nano, Mistral 5 Flash und
+Mistral Large sehen es so, wie es aussieht. Mistral 5 Nano und Flash führt Mistral
+noch als Vorschau („Public Preview“).
+
+In der Modellauswahl stehen nur Sprachmodelle. Der Zusatz **(nur Text)** markiert
+Modelle, die keine Bilder lesen können, etwa Codestral. Für Dokumente taugen sie
+hier nicht: Die Fähigkeiten gelten für den ganzen Provider. Wer ein solches
+Modell nutzen will, legt dafür mit der Vorlage **Benutzerdefiniert** einen
+zweiten Provider mit derselben Adresse und dem Dialekt **Mistral** an und lässt
+**Bilder verstehen** aus.
+
+Hast du Mistral früher selbst als Provider angelegt, bleibt alles, wie es ist:
+Dein Eintrag wird weiter benutzt, ein zweiter erscheint nicht.
 
 ### Lokales Modell
 
-Als Startpunkt für ein lokales Modell hat sich in Tests **Gemma 4 12B** als
-bestes Modell erwiesen, das auf hochwertigen Privatrechnern läuft. Getestet ist
+Als Startpunkt für einen eigenen Server hat sich in Tests **Gemma 4 12B**
+bewährt: Es läuft auch auf Privatrechnern zügig. Getestet ist
 der Server von [llama.cpp](https://github.com/ggml-org/llama.cpp) mit diesen
 Dateien aus [unsloth/gemma-4-12b-it-GGUF](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF):
 
@@ -169,16 +182,67 @@ In postbuch.net legst du dafür einen Provider mit der Vorlage
 
 ### Eingebaute lokale KI
 
-postbuch.net kann dieses Modell auch selbst betreiben, als Docker-Dienst `llm`
-im eigenen Stack. Eingeschaltet wird er unter
-[Einstellungen → Stack](betrieb-troubleshooting.md#der-stack) mit **Einrichten
-und einschalten**. Der Update-Agent lädt dann die drei Dateien (zusammen rund
-9 GB) in den Modellordner, prüft ihre Prüfsummen und startet den Dienst. Je
-nach Leitung dauert das über eine Stunde; ein abgebrochener Download wird beim
-nächsten Einschalten fortgesetzt.
+postbuch.net kann ein lokales Modell auch selbst betreiben, als Docker-Dienst
+`llm` im eigenen Stack. Du richtest ihn unter **Einstellungen → KI** in der Karte
+**Lokale KI** mit **Einrichten** ein. Der Update-Agent lädt dann die Modelldateien
+in den Modellordner, prüft ihre Prüfsummen und startet den Dienst. Über eine
+langsame Leitung dauert das mehrere Stunden; ein Zeitlimit gibt es nicht. Reißt
+die Verbindung ab oder wird der Rechner ausgeschaltet, setzt der Agent den
+Download danach von selbst fort.
 
-Wie das Modell läuft, wählt der Agent selbst anhand der erkannten
-NVIDIA-Grafikkarte:
+Dieselbe Karte zeigt den Fortschritt, das laufende Modell und für welche
+Aufgaben es genutzt wird. Nutzt es noch keine Aufgabe, führt **Aufgaben
+zuordnen** zur Modell-Konfiguration. Ausschalten und entfernen lässt sich die
+lokale KI im Reiter [Stack](betrieb-troubleshooting.md#der-stack).
+
+#### Welches lokale Modell
+
+Mit einer NVIDIA-Grafikkarte ab 12 GB Grafikspeicher stehen zwei Modelle zur
+Wahl, sonst läuft immer Gemma:
+
+| Modell | Stärke | Dauer je Dokument | Download | Voraussetzung |
+| ------ | ------ | ----------------- | -------- | ------------- |
+| **Glimmer 1.5** (Standard ab 12 GB) | gute Leseleistung, aber langsam | etwa 5 bis 15 Minuten | rund 12,4 GB | NVIDIA ab 12 GB |
+| **Gemma 4 12B** | schnell, aber nur Basisleistung | etwa 1 bis 3 Minuten | rund 9 GB | siehe Tabelle unten |
+
+Die Dauer gilt für eine Grafikkarte mit 12 GB; lange Dokumente brauchen länger.
+Glimmer liest Zahlen, Namen und Nummern deutlich zuverlässiger. Mit Gemma
+solltest du Beträge, Daten und Nummern öfter nachprüfen. Da Dokumente im Hintergrund verarbeitet werden, fällt die längere Dauer im Alltag meist
+nicht auf.
+
+Beide Modelle stehen unter der Apache-Lizenz 2.0 und dürfen privat wie beruflich
+genutzt werden, auch in der EU. Für Glimmer verweist Meta zusätzlich auf eine
+[Nutzungsrichtlinie](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B/blob/main/USAGE_POLICY.md).
+
+#### Lokales Modell wechseln
+
+Gewählt wird bei der Einrichtung in der Karte **Lokale KI** oder im Installer.
+Später wechselst du unter **Einstellungen → KI → Lokale KI** bei **Modell** mit
+**Wechseln**. Der Dialog nennt Dauer und Download.
+
+- Das bisherige Modell arbeitet weiter, bis das neue geladen, geprüft und
+  gestartet ist. Startet das neue nicht, bleibt es beim bisherigen.
+- Vorhandene Dokumente werden nicht neu ausgewertet. Das neue Modell gilt für
+  alles, was danach verarbeitet wird.
+- Die Dateien des bisherigen Modells löscht der Update-Agent einen Tag nach dem
+  Wechsel. Ist der Rechner dann aus, holt er es beim nächsten Start nach. Wer
+  innerhalb des Tages zurückwechselt, muss nichts neu herunterladen.
+- Unter Windows verwendet postbuch.net den frei gewordenen Platz selbst wieder;
+  auf dem Laufwerk C: erscheint er nicht als frei, weil die virtuelle Platte
+  von WSL nicht schrumpft.
+- Für den Wechsel muss der Platz für beide Modelle reichen und danach müssen
+  5 GB frei bleiben.
+
+Läuft bei dir Gemma und passt dein Rechner für Glimmer, weist das Dashboard
+Administratoren einmal darauf hin. **Wechseln** startet den Umstieg, mit
+**Jetzt nicht** verschwindet der Hinweis dauerhaft. Ein Update tauscht das
+gewählte Modell nie gegen das andere aus.
+
+#### Betrieb nach Grafikkarte
+
+Wie das Modell läuft, entscheidet der Agent selbst anhand der erkannten
+NVIDIA-Grafikkarte. Glimmer läuft ab 16 GB vollständig, mit 12 GB fast ganz auf
+der Grafikkarte, jeweils mit 49.152 Tokens Kontext. Für Gemma gilt:
 
 | Grafikkarte                   | Betrieb                               | Kontext       |
 | ----------------------------- | ------------------------------------- | ------------- |
@@ -187,41 +251,39 @@ NVIDIA-Grafikkarte:
 | 6–8 GB                        | teils auf der Grafikkarte, teils im Arbeitsspeicher | 32.768 Tokens |
 | keine NVIDIA-Grafikkarte      | nur Prozessor                         | 32.768 Tokens |
 
-Voraussetzungen, die der Reiter **Stack**, der Update-Agent und der Installer
+Voraussetzungen, die die Oberfläche, der Update-Agent und der Installer
 gleichermaßen prüfen:
 
 - **Genug Arbeitsspeicher für die jeweilige Stufe:** ohne NVIDIA-Grafikkarte
   mindestens 15 GB, mit einer Karte mit 6–8 GB mindestens 12 GB, mit einer
   Karte ab 10 GB mindestens 8 GB. Ein PC mit 16 GB reicht also auch ohne
-  Grafikkarte. Darunter ist **Einrichten und einschalten** ausgegraut, mit Begründung. Unter
+  Grafikkarte. Darunter nennt die Karte **Lokale KI** den Grund, und einrichten lässt sie sich nicht. Unter
   Windows zählt der Arbeitsspeicher, den WSL bekommt (standardmäßig die Hälfte,
   siehe [unten](#lokale-ki-unter-windows)).
-- **Nach dem Laden des Modells noch mindestens 5 GB frei.** Sonst ist der
-  Knopf ebenfalls gesperrt.
+- **Nach dem Laden des Modells noch mindestens 5 GB frei.** Sonst ist die
+  Einrichtung ebenfalls gesperrt.
 
 Unter 8 GB nutzbarem Grafikspeicher läuft das Modell zwar, aber extrem langsam:
-Ein Dokument kann dann viele Minuten dauern. Der Reiter **Stack** zeigt dafür
-einen roten Warnhinweis. Die Grafikkarte muss für Docker
+Ein Dokument kann dann viele Minuten dauern. Vor dem Einschalten erscheint dafür
+ein roter Warnhinweis. Die Grafikkarte muss für Docker
 freigegeben sein (NVIDIA Container Toolkit und einmalige Zustimmung zu den
 NVIDIA-Bedingungen). Beides richtet der [Installer](installation.md#komplett-lokal)
 ein. Bis dahin verwendet der Dienst den Prozessor.
 
 Sobald das Modell geladen ist und der Dienst läuft, wird der eingebaute
 Provider **Lokale KI** aktiv; sein [Kontextfenster](#kontextfenster) übernimmt
-er aus der Tabelle oben. Einstellen musst du an ihm nichts, nur die Modellklassen
+er von der Betriebsstufe oben. Einstellen musst du an ihm nichts, nur die Modellklassen
 auf ihn umstellen. In der Modellauswahl und am Dokument steht dabei der Name des
-gerade geladenen Modells, etwa „Gemma 4 12B“. Bringt ein Update ein neues Modell mit, stellt der
-Update-Agent selbst darauf um: Das neue Modell wird geladen, das alte bleibt
-aktiv, bis das neue bereit ist, und wird danach gelöscht. Ist ein Download nur
-nicht rechtzeitig fertig geworden, setzt der Agent ihn fort; scheitert die
+gerade geladenen Modells, etwa „Gemma 4 12B“. Bringt ein Update eine neue Fassung deines Modells mit, stellt der
+Update-Agent selbst darauf um: Sie wird geladen, die alte bleibt
+aktiv, bis die neue bereit ist, und wird einen Tag später gelöscht. Wird der Download
+unterbrochen, setzt der Agent ihn fort; scheitert die
 Umstellung aus einem anderen Grund, versucht er es nach sechs Stunden erneut.
-Sofort neu anstoßen lässt sie sich im Reiter **Stack** mit **Modell
+Sofort neu anstoßen lässt sie sich in der Karte **Lokale KI** mit **Modell
 aktualisieren**.
 
 Die lokale KI denkt vor jeder Antwort nach, bei allen Dokumentarten; ohne
-das liest ein Modell dieser Größe Daten und Beträge deutlich schlechter. Mit
-Grafikkarte dauert ein Dokument so etwa ein bis zwei Minuten statt rund 20
-Sekunden. Eine Obergrenze verhindert endloses Nachdenken; danach gibt das
+das liest ein Modell dieser Größe Daten und Beträge deutlich schlechter. Eine Obergrenze verhindert endloses Nachdenken; danach gibt das
 Modell sein Ergebnis aus.
 
 Ausschalten oder entfernen lässt sich der Dienst jederzeit. Sind ihm noch
@@ -236,14 +298,14 @@ Dokumente verarbeitet werden oder der Chat läuft:
 
 | Grafikkarte              | Arbeitsspeicher während der Arbeit | im Leerlauf |
 | ------------------------ | ---------------------------------- | ----------- |
-| ab 10 GB                 | rund 4 GB                          | unter 1 GB  |
+| ab 10 GB                 | rund 4 GB (Glimmer bis 5 GB)       | unter 1 GB  |
 | 6–8 GB                   | rund 12 GB                         | unter 1 GB  |
 | keine NVIDIA-Grafikkarte | rund 12 GB                         | unter 1 GB  |
 
 Im Leerlauf belegt der Dienst nur noch rund 0,5 bis 0,7 GB. Zusammen mit dem
 übrigen Stack (Datenbank, App, Oberfläche, Embedding-Dienst), der immer läuft,
 sind es im Leerlauf knapp 2 GB. Beim Laden liest
-das System außerdem die rund 9 GB große Modelldatei; sie liegt danach
+das System außerdem die 9 bis 12 GB große Modelldatei; sie liegt danach
 vorübergehend im Datei-Cache und wird wieder freigegeben, wenn Speicher
 anderweitig gebraucht wird oder das Modell entladen ist.
 
@@ -271,7 +333,7 @@ Speicherprüfung. Bei einem PC mit 32 GB sind das 16 GB.
   [Speicher für die lokale KI unter Windows](installation.md#speicher-für-die-lokale-ki-unter-windows).
 - **Von Hand** lässt sich die Grenze in der Datei `.wslconfig` im eigenen
   Benutzerordner festlegen. Das ist der Weg, wenn du die lokale KI erst nach
-  der Installation unter Einstellungen → Stack einschaltest, etwa für 15 GB:
+  der Installation unter Einstellungen → KI einschaltest, etwa für 15 GB:
 
   ```ini
   [wsl2]
@@ -424,9 +486,17 @@ um. Kandidaten, die auf deiner Instanz nicht
 verwendbar sind, erscheinen mit Grund (z. B. „Provider nicht konfiguriert") –
 eine stumm gekürzte Liste sähe aus wie ein Defekt.
 
-Die Liste enthält auch eine Empfehlung für das **Embedding-Modell**. Diese Zeile
-ist bewusst ein Sonderfall: „Alle übernehmen" fasst sie **nicht** an, und beim
-einzelnen Übernehmen fragt postbuch.net ausdrücklich nach – denn nach einem
+Bei jeder Aufgabe steht ein Modell von Anthropic an erster Stelle, danach folgen
+OpenAI und Mistral. Vorgeschlagen wird das erste Modell, auf das deine Instanz
+Zugriff hat.
+
+Die Liste enthält auch eine Zeile für das **Embedding-Modell**. Läuft deines
+bereits lokal, im eingebauten Dienst oder auf einem anderen Server im eigenen
+Netz, gibt es dafür keine Empfehlung: Es bleibt in Nutzung. Nutzt du ein
+Cloud-Modell und der eingebaute Dienst läuft, empfiehlt postbuch.net dessen
+bestes Modell für dein Gerät. Ein Cloud-Modell wird nur empfohlen, wenn kein
+lokales verfügbar ist. „Alle übernehmen" wechselt ein bereits gewähltes
+Embedding-Modell **nicht**, und beim einzelnen Übernehmen fragt postbuch.net ausdrücklich nach – denn nach einem
 Wechsel werden alle vorhandenen Embeddings automatisch neu berechnet (siehe
 Abschnitt _Embeddings_). Die Dimension wird auch hier nicht aus der Empfehlung
 übernommen, sondern mit einem Testaufruf an deinem Provider ermittelt.
@@ -539,13 +609,13 @@ verlassen dafür den Rechner nicht, und es fallen keine Kosten je Aufruf an.
 #### Modelle des eingebauten Dienstes
 
 Der Dienst bietet drei mehrsprachige offene Modelle an (alle Lizenz Apache
-2.0). Gewählt wird das Modell in der Embedding-Karte im Abschnitt
-**Eingebauter Dienst**:
+2.0). Eine neue Installation nutzt ab 2 GB Arbeitsspeicher Voyage 4 Nano, sonst
+Snowflake Arctic. Ändern lässt sich das Modell in der Embedding-Karte im
+Abschnitt **Eingebauter Dienst**:
 
 - **Snowflake Arctic Embed M v2.0** – im Dienst enthalten, läuft schon mit
   1 GB Arbeitsspeicher (geladen rund 300 MB). 768 Dimensionen, Texte bis
-  512 Token. Für dieses Modell kommen die Vektoren der Anwenderhilfe mit dem
-  Release; eine neue Instanz muss die Hilfe nicht selbst einbetten.
+  512 Token.
 - **Voyage 4 Nano** – findet in deutschen Dokumenten am treffsichersten.
   2048 Dimensionen, Download rund 370 MB.
 - **EmbeddingGemma 2** – 768 Dimensionen, Download rund 240 MB.
@@ -554,13 +624,23 @@ Voyage 4 Nano und EmbeddingGemma 2 stehen nur auf Geräten mit mindestens
 2 GB Arbeitsspeicher zur Wahl; darunter sind sie ausgegraut. Geladen belegen
 sie bis zu rund 900 MB. Ihre Modelldatei lädt der Dienst beim ersten Wählen
 einmalig herunter und prüft sie; die Karte zeigt dabei den Fortschritt und
-wählt das Modell, sobald die Datei da ist. Die Dateien bleiben über Updates
+wählt das Modell, sobald die Datei da ist. Nach einer neuen Installation lädt
+Voyage 4 Nano im Hintergrund. Dokumente, die bis dahin eingehen, bekommen ihr
+Embedding automatisch nachträglich. Die Dateien bleiben über Updates
 hinweg erhalten. Die Vorsilben setzt postbuch.net für alle drei Modelle fest.
+
+#### Dienst einrichten, wechseln und abschalten
 
 Der Dienst ist ein eigenes Compose-Profil `embedding` und läuft nur dort, wo
 er gewählt ist. Eine neue Installation schaltet das Profil ein. Eine
 bestehende Instanz behält beim Update ihr bisher gewähltes Embedding-Modell;
 der Dienst wird dabei weder gebaut noch gestartet.
+
+Nutzt deine Instanz Snowflake Arctic und hat das Gerät mindestens 2 GB
+Arbeitsspeicher, weist das Dashboard Administratoren auf Voyage 4 Nano hin.
+**Zur Modellwahl** öffnet die Embedding-Karte, mit **Jetzt nicht**
+verschwindet der Hinweis dauerhaft. Von selbst wechselt postbuch.net das
+Modell nie.
 
 Oben in der Embedding-Karte zeigt der Abschnitt **Eingebauter Dienst**, wie es
 um ihn steht:
@@ -590,8 +670,8 @@ Dienst in der Karte mit **Verwenden** wählen.
 Der Wechsel auf den eingebauten Dienst oder zwischen seinen Modellen ist ein
 Modellwechsel: Sind schon Dokumente vorhanden, fragt postbuch.net vorher nach
 und berechnet deren Embeddings danach automatisch neu (siehe unten). Mit
-Arctic muss die Hilfe dabei nicht berechnet werden, ihre Vektoren kommen
-mitgeliefert. Antwortet der Dienst beim
+Arctic und Voyage 4 Nano muss die Hilfe dabei nicht berechnet werden, ihre
+Vektoren kommen mitgeliefert. Antwortet der Dienst beim
 Speichern nicht, bleibt das bisherige Modell aktiv.
 
 ### Anderen Dienst wählen
@@ -819,7 +899,7 @@ postbuch.net einen Doppeleingang vermutet:
 | ---------------------------------------- | -------- | --------------------------------------------------------------------------------- |
 | Cosinus-Schwelle                         | 80 %     | Ab welcher Ähnlichkeit zweier Embeddings ein Dokument als Kandidat gilt           |
 | KI-Duplikatprüfung in Zweifelsfällen     | aus      | Lässt die KI Zweifelsfälle anhand der ersten Seiten beider Dokumente beurteilen    |
-| Entscheidungsfrist (Stunden)             | 168 (7 Tage) | Wie lange ein angehaltenes Dokument auf deine Entscheidung wartet             |
+| Entscheidungsfrist (Stunden)             | 168 (7 Tage) | Wie lange ein angehaltenes Dokument auf deine Entscheidung wartet, 1 bis 720   |
 
 Höhere Schwelle = weniger Kandidaten, dafür mehr echte Duplikate, die
 durchrutschen. Die Cosinus-Schwelle hängt vom Embedding-Modell ab; beim
@@ -846,8 +926,8 @@ Allgemein** steht eine eingeklappte Karte, die eine einzige Frage beantwortet:
 _Wo verlassen Daten mein eigenes Netzwerk?_
 
 Sie listet jeden möglichen Datenabfluss dieser Instanz – Dateiablage, jeden
-KI-Provider, Embeddings, Discord, Push-Benachrichtigungen, dynamisches DNS und
-Update-Prüfung – und markiert ihn als „bleibt im Haus" oder „geht nach draußen".
+KI-Provider, Embeddings, Discord, Push-Benachrichtigungen, dynamisches DNS,
+Zugang von außen und Update-Prüfung – und markiert ihn als „bleibt im Haus" oder „geht nach draußen".
 Die Einstufung kommt vom Server und richtet sich nach deiner **tatsächlichen**
 Konfiguration, nicht nach einer festen Liste bekannter Cloud-Anbieter.
 
@@ -860,6 +940,12 @@ das der Fall, nennt die Zeile die Personen mit Anzahl ihrer Geräte und dem
 jeweiligen Push-Dienst. Grün steht dort entweder „von niemandem genutzt –
 erlaubt“ (jede Person kann Push jederzeit für sich einschalten) oder „vom Admin
 abgeschaltet“.
+
+Beim **Zugang von außen** steht die Zeile auf „geht nach draußen“, sobald der
+Cloudflare-Tunnel eingerichtet ist: Aufrufe von unterwegs laufen dann über
+Cloudflare. Ausgeschaltet bleibt sie dort, weil die Liste der freigegebenen
+E-Mail-Adressen weiter bei Cloudflare liegt. Grün wird sie, wenn du den Zugang
+[entfernst](zugriff-von-unterwegs.md#aus--und-einschalten-entfernen).
 
 Wer postbuch.net vollständig ohne fremde Dienste betreiben will, braucht: einen
 WebDAV-Speicher im eigenen Netz und einen lokalen Modellserver für die

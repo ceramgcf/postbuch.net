@@ -193,6 +193,7 @@ export async function erstelleVorschau(id) {
     : { rows: [] };
 
   const gesamt = betroffene.komplett.length + betroffene.misch.length;
+  const vormerkungen = await zaehleVormerkungen(query, mensch.kurzname);
   return {
     mensch: { id: mensch.id, kurzname: mensch.kurzname, anzeigename: mensch.anzeigename, archiviert: mensch.archiviert, loginfaehig: mensch.loginfaehig },
     bestaetigungssatz: bestaetigungssatz(mensch.kurzname),
@@ -204,6 +205,7 @@ export async function erstelleVorschau(id) {
       beispiele: betroffene.komplett.slice(0, 8).map((d) => ({ postid: d.postid, betreff: d.betreff, art: d.art })),
     },
     perioden,
+    vormerkungen,
     offenePerioden: perioden.filter((p) => p.status === 'SUBMITTED'),
     saldoQuellen,
     fremdePerioden,
@@ -296,6 +298,26 @@ async function loeseBezuege(q, kurzname, nurPostids = null) {
   return [...new Set([...ar.rows, ...ab.rows, ...r.rows].map((z) => z.postid))];
 }
 
+/** Zählt angepinnte Dokumente und PKV-Prüfvormerkungen in den Perioden der Person. */
+async function zaehleVormerkungen(q, kurzname) {
+  const { rows } = await q(
+    `SELECT (SELECT count(*)::int FROM postbuch.dokument_pin WHERE person = $1) AS pins,
+            (SELECT count(*)::int FROM postbuch.beihilfe_kuerzung_pkv_pruefung WHERE person = $1) AS pruefungen`,
+    [kurzname],
+  );
+  return rows[0];
+}
+
+/**
+ * Entfernt angepinnte Dokumente und PKV-Prüfvormerkungen der Person. Beide
+ * hängen per RESTRICT an deren Perioden und verlieren mit ihnen ihren Sinn; die
+ * Dokumente selbst bleiben unberührt.
+ */
+async function entferneVormerkungen(q, kurzname) {
+  await q('DELETE FROM postbuch.dokument_pin WHERE person = $1', [kurzname]);
+  await q('DELETE FROM postbuch.beihilfe_kuerzung_pkv_pruefung WHERE person = $1', [kurzname]);
+}
+
 /**
  * Führt die Löschung aus. Die DB-Arbeit liegt komplett in einer Transaktion;
  * die Ablage-Moves laufen danach, weil ein externer API-Call sich nicht
@@ -314,13 +336,16 @@ export async function loescheMensch({ id, modus, bestaetigung, akteur = 'admin' 
     const betroffene = await ermittleBetroffene(q, mensch.kurzname);
     const gesamt = betroffene.komplett.length + betroffene.misch.length;
 
-    if (modus === 'nur-frei' && gesamt > 0) {
+    const vormerkungen = await zaehleVormerkungen(q, mensch.kurzname);
+    if (modus === 'nur-frei' && (gesamt > 0 || vormerkungen.pins > 0 || vormerkungen.pruefungen > 0)) {
       const r = await zaehleReferenzen(q, mensch.kurzname);
       const teile = [];
       if (r.arz > 0) teile.push(`${r.arz} Arztrechnung(en)`);
       if (r.ab > 0) teile.push(`${r.ab} Arztbericht(e)`);
       if (r.eb > 0) teile.push(`${r.eb} Erstattungs-Position(en)`);
       if (r.adr > 0) teile.push(`${r.adr} zugeordnete(s) Dokument(e)`);
+      if (vormerkungen.pins > 0) teile.push(`${vormerkungen.pins} angepinnte(s) Dokument(e)`);
+      if (vormerkungen.pruefungen > 0) teile.push(`${vormerkungen.pruefungen} PKV-Prüfvormerkung(en)`);
       throw new LoeschFehler(409, `Mensch kann nicht gelöscht werden — ${teile.join(', ')} verknüpft.`);
     }
 
@@ -368,6 +393,10 @@ export async function loescheMensch({ id, modus, bestaetigung, akteur = 'admin' 
       }
     }
 
+    // Vor den Vormerkungen: Während einer Abrechnungssession sind sie gesperrt.
+    await pruefeUndBereinigeSessionZiele(q, mensch.kurzname);
+    await entferneVormerkungen(q, mensch.kurzname);
+
     let geloeschteDocs = [];
     let ohnePerson = [];
     if (modus === 'dokumente') {
@@ -391,8 +420,6 @@ export async function loescheMensch({ id, modus, bestaetigung, akteur = 'admin' 
                 WHERE behandelte_person = $1 RETURNING postid`, [mensch.kurzname]);
       ohnePerson = [...new Set([...eb.rows.map((z) => z.postid), ...await loeseBezuege(q, mensch.kurzname)])];
     }
-
-    await pruefeUndBereinigeSessionZiele(q, mensch.kurzname);
 
     // `person` ist Teil des Primärschlüssels — hier ist Löschen die einzige Option.
     const perioden = await q('DELETE FROM postbuch.abrechnungsperiode_buch WHERE person = $1', [mensch.kurzname]);

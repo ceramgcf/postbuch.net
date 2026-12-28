@@ -18,6 +18,7 @@
 
 import { Router } from 'express';
 import { query } from '../db.js';
+import { withTransaction } from '../service/akten-service.js';
 import { requireAdmin, requireWrite } from '../middleware/auth.js';
 import { appLog } from '../app-log.js';
 
@@ -317,6 +318,8 @@ router.put('/ablagen/:id', requireWrite, async (req, res) => {
       if (kid === 1) {
         return res.status(400).json({ error: 'Kategorie "Unbekannt" ist für Sammelmappen nicht zulässig' });
       }
+      const kat = await query(`SELECT id FROM postbuch.verbleib_kategorie WHERE id = $1`, [kid]);
+      if (kat.rows.length === 0) return res.status(400).json({ error: 'Kategorie nicht gefunden' });
       updates.push(`kategorie_id = $${idx++}`);
       params.push(kid);
     }
@@ -324,25 +327,27 @@ router.put('/ablagen/:id', requireWrite, async (req, res) => {
       return res.status(400).json({ error: 'Keine Felder angegeben' });
     }
     params.push(id);
-    const result = await query(
-      `UPDATE postbuch.verbleib_ablage SET ${updates.join(', ')}
-       WHERE id = $${idx}
-       RETURNING id, ablageid, kategorie_id, name, archived`,
-      params
-    );
-    if (result.rows.length === 0) {
+    // Mappe und Kategorie ihrer Dokumente ändern sich gemeinsam oder gar nicht.
+    const mappe = await withTransaction(async (db) => {
+      const result = await db(
+        `UPDATE postbuch.verbleib_ablage SET ${updates.join(', ')}
+         WHERE id = $${idx}
+         RETURNING id, ablageid, kategorie_id, name, archived`,
+        params
+      );
+      if (result.rows.length > 0 && kategorie_id !== undefined) {
+        await db(
+          `UPDATE postbuch.postbuch SET verbleib_id = $1 WHERE verbleib_ablage_id = $2`,
+          [result.rows[0].kategorie_id, id]
+        );
+      }
+      return result.rows[0];
+    });
+    if (!mappe) {
       return res.status(404).json({ error: 'Sammelmappe nicht gefunden' });
     }
-    // Wenn die Kategorie geändert wurde, verbleib_id aller zugeordneten Dokumente mitziehen
-    if (kategorie_id !== undefined) {
-      const kid = parseInt(kategorie_id, 10);
-      await query(
-        `UPDATE postbuch.postbuch SET verbleib_id = $1 WHERE verbleib_ablage_id = $2`,
-        [kid, id]
-      );
-    }
     appLog('INFO', 'verbleib', `Sammelmappe ${id} aktualisiert`);
-    res.json(result.rows[0]);
+    res.json(mappe);
   } catch (err) {
     if (err.code === '23505') {
       return res.status(409).json({ error: 'Eine aktive Sammelmappe mit diesem Namen existiert bereits in dieser Kategorie' });
@@ -477,6 +482,8 @@ router.post('/ablagen/:id/aufloesen', requireWrite, async (req, res) => {
     }
     const ablage = ablageRes.rows[0];
 
+    // Was mit den Dokumenten der Mappe geschieht: SET-Teil und seine Parameter ($1 = Mappe).
+    let neu;
     if (action === 'redirect') {
       const rid = parseInt(redirectToId, 10);
       if (!Number.isInteger(rid) || rid < 1) {
@@ -492,32 +499,26 @@ router.post('/ablagen/:id/aufloesen', requireWrite, async (req, res) => {
       if (targetRes.rows.length === 0) {
         return res.status(400).json({ error: 'Ziel-Sammelmappe nicht gefunden oder archiviert' });
       }
-      const target = targetRes.rows[0];
-      // Dokumente umziehen: Ablage + Kategorie der Zielablage setzen
-      await query(
-        `UPDATE postbuch.postbuch
-         SET verbleib_ablage_id = $1, verbleib_id = $2
-         WHERE verbleib_ablage_id = $3`,
-        [rid, target.kategorie_id, id]
-      );
+      // Ablage + Kategorie der Zielablage
+      neu = { set: 'verbleib_ablage_id = $2, verbleib_id = $3', werte: [rid, targetRes.rows[0].kategorie_id] };
     } else if (action === 'kategorie') {
       // Ablage-Referenz entfernen, Kategorie beibehalten
-      await query(
-        `UPDATE postbuch.postbuch SET verbleib_ablage_id = NULL WHERE verbleib_ablage_id = $1`,
-        [id]
-      );
+      neu = { set: 'verbleib_ablage_id = NULL', werte: [] };
     } else {
       // action === 'unknown': alles auf Unbekannt (id=1) setzen
-      await query(
-        `UPDATE postbuch.postbuch
-         SET verbleib_id = 1, verbleib_ablage_id = NULL
-         WHERE verbleib_ablage_id = $1`,
-        [id]
-      );
+      neu = { set: 'verbleib_id = 1, verbleib_ablage_id = NULL', werte: [] };
     }
 
-    // Ablage dauerhaft löschen (Docs wurden bereits migriert, FK-Constraint erfüllt)
-    await query(`DELETE FROM postbuch.verbleib_ablage WHERE id = $1`, [id]);
+    // Umzug und Löschen der Mappe gelingen gemeinsam oder gar nicht. Die Sperre
+    // hält neue Zuordnungen zu dieser Mappe bis dahin auf.
+    await withTransaction(async (db) => {
+      await db(`SELECT id FROM postbuch.verbleib_ablage WHERE id = $1 FOR UPDATE`, [id]);
+      await db(
+        `UPDATE postbuch.postbuch SET ${neu.set} WHERE verbleib_ablage_id = $1`,
+        [id, ...neu.werte]
+      );
+      await db(`DELETE FROM postbuch.verbleib_ablage WHERE id = $1`, [id]);
+    });
 
     appLog('INFO', 'verbleib', `Sammelmappe ${id} ("${ablage.name}") aufgelöst und gelöscht, action=${action}`);
     res.json({ ok: true, id, name: ablage.name });

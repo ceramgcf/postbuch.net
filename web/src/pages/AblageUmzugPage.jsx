@@ -218,7 +218,11 @@ export default function AblageUmzugPage() {
     refetchInterval: (q) => (q.state.data?.status === 'running' ? 800 : false),
   });
   useEffect(() => {
-    if (trockenJob && trockenJob.status !== 'running') { setTrockenJobId(null); refetch(); }
+    if (trockenJob && trockenJob.status !== 'running') {
+      setTrockenJobId(null);
+      if (trockenJob.status === 'failed') setFehler((trockenJob.errorMessage ?? trockenJob.error_message) || 'Trockenlauf fehlgeschlagen.');
+      refetch();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trockenJob?.status]);
   const mStart = useMutation({
@@ -368,6 +372,7 @@ export default function AblageUmzugPage() {
   useEffect(() => {
     if (aufraeumJob && aufraeumJob.status !== 'running') {
       setAufraeumJobId(null);
+      if (aufraeumJob.status === 'failed') setFehler((aufraeumJob.errorMessage ?? aufraeumJob.error_message) || 'Aufräumen fehlgeschlagen.');
       qc.invalidateQueries({ queryKey: ['migration'] }); refetch();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -612,8 +617,12 @@ export default function AblageUmzugPage() {
           </div>
         )}
 
-        {run.status === 'pausiert' && (
-          <Button onClick={() => mStart.mutate()}><PlayCircle className="h-3.5 w-3.5" />Fortsetzen</Button>
+        {run.status === 'fehler' && run.error_message && (
+          <p className="text-xs text-destructive">{run.error_message}</p>
+        )}
+        {(['pausiert', 'fehler'].includes(run.status)
+          || (run.status === 'abgeschlossen_mit_resten' && (c.offen || 0) > 0)) && (
+          <Button disabled={mStart.isPending} onClick={() => mStart.mutate()}><PlayCircle className="h-3.5 w-3.5" />Fortsetzen</Button>
         )}
 
         {reste > 0 && restliste?.length > 0 && (
@@ -922,8 +931,8 @@ export default function AblageUmzugPage() {
     || (definition.id === 'umschalten' && !run?.switched_at);
 
   return (
-    <div className="min-h-screen bg-linear-to-b from-muted/40 to-background">
-      <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
+    <div className="min-h-screen seiten-safe pb-safe bg-linear-to-b from-muted/40 to-background">
+      <header className="kopf-safe sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-3 py-2.5 sm:px-6">
           <Logo size={34} />
           <div className="min-w-0">

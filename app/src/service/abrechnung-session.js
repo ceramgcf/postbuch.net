@@ -70,6 +70,7 @@ import { loadDynamicSettings, getFolders, getActiveBackendName } from '../config
 import { getActiveAdapter, getActiveAdapterFor, getAdapter } from '../lib/storage/index.js';
 import { convertDocuments, mergeGroupPdf, buildChunkPdfs, buildPruefblockBuffers, buildPinBlockBuffers } from './abrechnung-paket.js';
 import { appLog } from '../app-log.js';
+import { heuteISO } from '../lib/datum.js';
 import { sperrePerioden } from './perioden-sperre.js';
 import { bewerteBescheideNachEinreichung } from './erstattungsbescheid.js';
 import {
@@ -598,9 +599,9 @@ export async function buildAbrechnungsSessionArtefakte(sessionId, allDocs, targe
 
       const targetsInGroup = targets.filter((t) => t.kostentraeger === kt);
       const personsInGroup = [...new Set([...docs.map((d) => d.person), ...targetsInGroup.map((t) => t.person)])].sort();
-      const periodenInGroup = [...new Set([...docs.map((d) => d.periode), ...targetsInGroup.map((t) => t.periode)])].sort();
+      const periodenInGroup = [...new Set([...docs.map((d) => d.periode), ...targetsInGroup.map((t) => t.periode)])].sort((a, b) => a - b);
       const fileNamePart = `${kt}-${personsInGroup.join('-')}-P${periodenInGroup.join('-')}`;
-      const today = new Date().toISOString().slice(0, 10);
+      const today = heuteISO();
       const fileName = `Abrechnung_${fileNamePart}_${today}.pdf`;
 
       onProgress(doneSteps, totalSteps, `${kt}: PDFs werden zusammengeführt…`);

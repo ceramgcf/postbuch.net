@@ -13,6 +13,8 @@
  *   GET  /api/updates/log        → Log-Schwanz des Agenten als text/plain
  *   POST /api/updates/hostconfig → Hostauftrag (Modul, Port, DuckDNS, Freigabe …)
  *   POST /api/updates/hostconfig/bestaetigen → „Oberfläche nur über HTTPS“ quittieren
+ *   GET  /api/updates/lokalki-hinweis → besseres lokales Modell für das Dashboard
+ *   POST /api/updates/lokalki-hinweis/ablehnen → „Jetzt nicht“, instanzweit
  *   PUT  /api/updates/duckdns-nachfuehren → DuckDNS-Adresse nachführen an/aus
  *
  * **Die App führt nichts aus.** Sie schreibt eine Anforderungsdatei; ausgeführt
@@ -45,7 +47,7 @@ import { embeddingConfig } from '../lib/embedding.js';
 import { klassenAufLokalerKi } from '../lib/llm.js';
 import { stackModulWerte, stackZusammenfuehren } from '../lib/stack-dienste.js';
 import { lokalenProviderAbgleichen } from '../service/lokalki-provider.js';
-import { lokalkiEignung } from '../lib/llm/lokal-modelle.js';
+import { lokalkiEignung, waehlbareModelle, modellHinweis, LOKAL_MODELLE } from '../lib/llm/lokal-modelle.js';
 import { EINGEBAUTES_EMBEDDING } from '../lib/embedding-eingebaut.js';
 import { pruefeOrdnerEingabe } from '../lib/storage/lokal.js';
 import { umzugSperrtOrdnerwechsel } from '../service/storage-migration.js';
@@ -60,9 +62,18 @@ const FREIGABE_WERTE = ['scanner:lan', 'scanner:lokal', 'web:lan', 'web:lokal'];
 // Alle Schalter des Reiters „Stack“ (Register in lib/stack-dienste.js).
 const MODULE_WERTE = stackModulWerte();
 
+/** `lokalki:<modell>` → Modellwahl, sonst null. */
+function lokalkiWahl(wert) {
+  return LOKAL_MODELLE.find((m) => wert === `lokalki:${m.wahl}`)?.wahl ?? null;
+}
+
+/** Schlüssel des Modells, zu dessen Hinweis ein Admin „Jetzt nicht“ gesagt hat. */
+const HINWEIS_SETTING = 'lokalki_modellhinweis_abgelehnt';
+
 /** Capability, die ein Agent für einen module-Wert melden muss. */
 function moduleCapability(wert) {
   if (wert.endsWith(':entfernen')) return 'entfernen';
+  if (lokalkiWahl(wert)) return 'lokalki-modelle';
   if (wert.startsWith('lokalki:')) return 'lokalki';
   if (wert.startsWith('embedding:')) return 'embedding';
   return 'module';
@@ -202,7 +213,7 @@ async function gesamtbild() {
       // Eingebettete Schlüssel sind der Vertrauensanker; TOFU ist nicht nötig.
       pflicht:   signaturKonfiguriert(),
       seit:      pin?.seit ?? null,
-      // Kennt diese Postbuch-Version überhaupt einen Release-Schlüssel?
+      // Kennt diese postbuch.net-Version überhaupt einen Release-Schlüssel?
       moeglich:  signaturKonfiguriert(),
     },
     agent: {
@@ -294,10 +305,44 @@ router.get('/stack', async (_req, res) => {
       gpu: stack?.gpu ?? null,
       platteFreiBytes: stack?.platteFreiBytes ?? null,
       lokalkiEignung: lokalkiEignung(stack),
+      lokalkiModelle: agent.capabilities?.includes('lokalki-modelle') ? waehlbareModelle(stack) : [],
       klassenAufLokalerKi: klassenAufLokalerKi(await loadDynamicSettings()),
     });
   } catch (err) {
     console.error('[updates] GET /stack fehlgeschlagen:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Hinweis auf ein besseres lokales Modell (Dashboard) ──────────────────────
+
+router.get('/lokalki-hinweis', async (_req, res) => {
+  try {
+    const agent = await leseAgentStatus();
+    if (!agent.vorhanden || !agent.capabilities.includes('lokalki-modelle')) return res.json({ hinweis: null });
+    const settings = await loadDynamicSettings();
+    // Läuft gerade ein Hostauftrag, ist der Wechsel womöglich schon unterwegs.
+    if (await leseAnforderung() || laufAktiv(await leseLaufStatus())) return res.json({ hinweis: null });
+    res.json({ hinweis: modellHinweis(agent.stack, settings[HINWEIS_SETTING] ?? null) });
+  } catch (err) {
+    console.error('[updates] GET /lokalki-hinweis fehlgeschlagen:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/lokalki-hinweis/ablehnen', async (_req, res) => {
+  try {
+    const agent = await leseAgentStatus();
+    const hinweis = modellHinweis(agent.vorhanden ? agent.stack : null);
+    if (!hinweis) return res.status(409).json({ error: 'Es ist kein Hinweis offen.' });
+    await db.query(
+      `INSERT INTO postbuch._settings (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      [HINWEIS_SETTING, JSON.stringify(hinweis.schluessel)],
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[updates] POST /lokalki-hinweis/ablehnen fehlgeschlagen:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -334,7 +379,7 @@ router.post('/starten', async (req, res) => {
     if (!agent.vorhanden) {
       return res.status(412).json({
         error: 'Es ist kein Update-Agent auf diesem Host eingerichtet. '
-          + 'Postbuch aktualisiert sich nicht selbst — das Update muss auf dem Server gestartet werden.',
+          + 'postbuch.net aktualisiert sich nicht selbst – das Update muss auf dem Server gestartet werden.',
         kopierbefehl: kopierbefehl(status.vorab === true, status.verfuegbar,
           !!(appVersion() && status.verfuegbar && istNeuer(status.verfuegbar, appVersion()))),
       });
@@ -427,8 +472,9 @@ router.post('/hostconfig', async (req, res) => {
         });
       }
       // Lokale KI nur mit genug Speicher und Platz (prüft auch der Agent).
-      if (wert === 'lokalki:an') {
-        const eignung = lokalkiEignung(agent.vorhanden ? agent.stack : null);
+      const wahl = lokalkiWahl(wert);
+      if (wert === 'lokalki:an' || wahl) {
+        const eignung = lokalkiEignung(agent.vorhanden ? agent.stack : null, wahl ?? undefined);
         if (eignung?.sperrgrund) return res.status(409).json({ error: eignung.sperrgrund });
       }
       // Lokale KI abschalten, während Modellklassen auf sie zeigen, ist erlaubt

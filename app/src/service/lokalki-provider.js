@@ -15,7 +15,7 @@ import { loadDynamicSettings } from '../config.js';
 import { leseAgentStatus } from '../lib/update-agent-datei.js';
 import { normalizeKontextTokens } from '../lib/llm/registry.js';
 import { invalidateAiHealthCache } from '../lib/ai-health.js';
-import { ladeManifest } from '../lib/llm/lokal-modelle.js';
+import { modellZuSchluessel } from '../lib/llm/lokal-modelle.js';
 
 const SETTING = 'lokalki_provider';
 const INTERVALL_MS = 60 * 1000;
@@ -24,23 +24,24 @@ const INTERVALL_MS = 60 * 1000;
 export function lokalProviderSoll(agent) {
   if (!agent?.vorhanden || !agent.stack) return null;
   const lk = agent.stack.lokalki;
-  if (!lk) return { aktiv: false, kontextTokens: null, modellAnzeige: null };
+  if (!lk) return { aktiv: false, kontextTokens: null, modellAnzeige: null, denkart: null };
+  // Vor dem ersten Start läuft noch keins; dann zählt das gewählte Modell.
+  const modell = modellBekannt(lk.modell || lk.bedarf?.modell);
   return {
     aktiv: lk.profilAktiv === true && lk.vollstaendig === true,
     kontextTokens: normalizeKontextTokens(lk.bedarf?.kontext) ?? null,
-    modellAnzeige: anzeigeFuer(lk.modell),
+    modellAnzeige: modell?.anzeige ?? null,
+    denkart: modell?.denkart ?? null,
   };
 }
 
 /**
- * Anzeigename des laufenden Modells. Bekannt ist nur der des Katalogs dieses
- * Release; läuft (kurz nach einem Update) noch das alte, gibt es keinen.
+ * Laufendes Modell laut Katalog dieses Release; läuft (kurz nach einem Update)
+ * noch ein früheres, ist es unbekannt.
  */
-function anzeigeFuer(schluessel) {
-  if (!schluessel) return null;
+function modellBekannt(schluessel) {
   try {
-    const m = ladeManifest().modell;
-    return m.schluessel === schluessel ? m.anzeige : null;
+    return modellZuSchluessel(schluessel);
   } catch {
     return null;
   }
@@ -62,9 +63,11 @@ export async function lokalenProviderAbgleichen(agent = null) {
     aktiv: soll.aktiv,
     kontextTokens: soll.kontextTokens ?? ist.kontextTokens ?? null,
     modellAnzeige: soll.modellAnzeige,
+    denkart: soll.denkart ?? ist.denkart ?? null,
   };
   if (ist.aktiv === neu.aktiv && (ist.kontextTokens ?? null) === neu.kontextTokens
-    && (ist.modellAnzeige ?? null) === neu.modellAnzeige) return false;
+    && (ist.modellAnzeige ?? null) === neu.modellAnzeige
+    && (ist.denkart ?? null) === neu.denkart) return false;
   await pool.query(
     `INSERT INTO postbuch._settings (key, value) VALUES ($1, $2::jsonb)
      ON CONFLICT (key) DO UPDATE SET value = $2::jsonb, updated_at = NOW()`,

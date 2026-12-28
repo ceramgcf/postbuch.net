@@ -622,25 +622,21 @@ export async function download(fileId, onProgress) {
  * @param {string} destFolderId  Ziel-Ordner-ID
  * @param {string} newName       Neuer Dateiname (inkl. .pdf)
  * @returns {{ id: string, webUrl: string, name: string }}
- *   name ist der tatsächlich vergebene Name — bei OneDrive immer der
- *   gewünschte, bei pfadbasierten Backends ggf. „Name (2)". Aufrufer, die
+ *   name ist der tatsächlich vergebene Name: Liegt am Ziel schon eine Datei
+ *   dieses Namens, hängt der Speicher einen Zähler an. Aufrufer, die
  *   storage_filename schreiben, nehmen diesen Wert.
  */
 export async function move(fileId, destFolderId, newName) {
   assertItemId(fileId, 'move');
   assertItemId(destFolderId, 'move(destFolder)');
   const sicher = sanitizeFilename(newName, 'Dokument');
-  const response = await graphFetch(`/me/drive/items/${fileId}`, {
+  const response = await graphFetch(`/me/drive/items/${fileId}?@microsoft.graph.conflictBehavior=rename`, {
     method: 'PATCH',
     body: JSON.stringify({
       parentReference: { id: destFolderId },
       name: sicher,
     }),
   });
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new Error(`move Fehler ${response.status}: ${body.slice(0, 300)}`);
-  }
   const data = await response.json();
   return { id: data.id, webUrl: data.webUrl, name: data.name };
 }
@@ -887,18 +883,24 @@ export async function getAblageRoot() {
  */
 export async function listChildren(folderId) {
   assertItemId(folderId, 'listChildren');
-  const response = await graphFetch(
-    `/me/drive/items/${folderId}/children?$select=id,name,size,createdDateTime,folder`
-  );
-  const data = await response.json();
-  return (data.value || []).map((f) => ({
-    id: f.id,
-    name: f.name,
-    size: f.size || 0,
-    createdAt: f.createdDateTime,
-    createdDateTime: f.createdDateTime,
-    isFolder: !!f.folder,
-  }));
+  const kinder = [];
+  let url = `/me/drive/items/${folderId}/children?$select=id,name,size,createdDateTime,folder&$top=200`;
+  while (url) {
+    const response = await graphFetch(url);
+    const data = await response.json();
+    for (const f of (data.value || [])) {
+      kinder.push({
+        id: f.id,
+        name: f.name,
+        size: f.size || 0,
+        createdAt: f.createdDateTime,
+        createdDateTime: f.createdDateTime,
+        isFolder: !!f.folder,
+      });
+    }
+    url = data['@odata.nextLink'] ?? null;
+  }
+  return kinder;
 }
 
 /**

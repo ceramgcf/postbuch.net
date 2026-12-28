@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import MenschLoeschenDialog from '@/components/settings/MenschLoeschenDialog';
 import { api } from '@/api/client';
+import { heuteISO } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -172,11 +173,11 @@ export function MenschDialog({ mensch, open, onOpenChange, vorlage = null, onGes
       <form onSubmit={submit} className="mt-4 max-h-[75vh] space-y-4 overflow-y-auto pr-1" autoComplete="off">
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label className="text-xs font-medium">Vollname</label><Input value={form.anzeigename} onChange={(e) => set('anzeigename', e.target.value)} autoFocus /></div>
-          <div><label className="text-xs font-medium">Kurzname</label><Input value={form.kurzname} onChange={(e) => { set('kurzname', e.target.value); if (!form.anmeldename || form.anmeldename === form.kurzname) set('anmeldename', e.target.value); }} autoCapitalize="none" /></div>
+          <div><label className="text-xs font-medium">Kurzname</label><Input value={form.kurzname} onChange={(e) => { set('kurzname', e.target.value); if (!form.anmeldename || form.anmeldename === form.kurzname) set('anmeldename', e.target.value); }} autoCapitalize="none" /><p className="mt-1 text-xs text-muted-foreground">Ohne Leerzeichen, Umlaute sind möglich.</p></div>
           <div><label className="text-xs font-medium">E-Mail (optional)</label><Input type="email" value={form.email} onChange={(e) => set('email', e.target.value)} /></div>
           <div>
             <label className="text-xs font-medium">Geburtsdatum (optional)</label>
-            <Input type="date" min="1900-01-01" max={new Date().toISOString().slice(0, 10)} value={form.geburtsdatum} onChange={(e) => set('geburtsdatum', e.target.value)} />
+            <Input type="date" min="1900-01-01" max={heuteISO()} value={form.geburtsdatum} onChange={(e) => set('geburtsdatum', e.target.value)} />
           </div>
           <p className="-mt-1 text-xs text-muted-foreground sm:col-span-2">Das Geburtsdatum hilft der KI, es auf Rezepten und Arztrechnungen nicht mit dem Bezugs- oder Rechnungsdatum zu verwechseln.</p>
         </div>

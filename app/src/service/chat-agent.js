@@ -41,9 +41,9 @@ import {
 } from '../lib/llm.js';
 import {
   chatCompletionsUrl, clampMaxTokens, grenzeAusAblehnung, istMaxTokensAblehnung,
-  MAX_TOKENS_NOTFALL, MAX_TOKENS_OHNE_GRENZE,
+  MAX_TOKENS_NOTFALL, MAX_TOKENS_OHNE_GRENZE, brauchtSchluessel,
 } from '../lib/llm/registry.js';
-import { verdichteVerlauf } from '../lib/llm/kontext-budget.js';
+import { verdichteVerlauf, entferneDenkbloecke } from '../lib/llm/kontext-budget.js';
 import { messagesUrl, ANTHROPIC_VERSION, buildThinkingBodyFields } from '../lib/llm/providers/anthropic.js';
 import { resolveThinkingPolicy, resolveReasoningEffort, learnReasoningCapability } from '../lib/llm/thinking-policy.js';
 import {
@@ -88,6 +88,26 @@ const WRITE_TOOL_NAMES = new Set([
 // nur 'lesezugriff' blockt. Der Chat-Tool-Layer geht direkt gegen die DB und
 // umgeht die Middleware — daher hier eine eigene, defensive Prüfung.
 function canWrite(role) { return role !== 'lesezugriff'; }
+
+/** Wirft, sobald der Nutzer den Lauf gestoppt oder die Seite verlassen hat. */
+function pruefeAbbruch(abortSignal) {
+  if (!abortSignal?.aborted) return;
+  const err = new Error('Die Anfrage wurde abgebrochen.');
+  err.code = 'ABGEBROCHEN';
+  throw err;
+}
+
+/**
+ * Request-Felder für guardedFetch: Ein übergebenes Signal ersetzt dort die
+ * Zeitgrenze, deshalb trägt das kombinierte Signal beides.
+ */
+function abbruchFelder(abortSignal) {
+  return abortSignal
+    ? { signal: AbortSignal.any([abortSignal, AbortSignal.timeout(TIMEOUT_COMPLETION_LANG_MS)]) }
+    : {};
+}
+
+const protokollFehler = (err, abortSignal) => (abortSignal?.aborted ? 'Vom Nutzer abgebrochen' : err.message);
 
 const FORCE_REPORT_MSG = 'Das Runden-Limit ist erreicht. Erstelle JETZT deinen Abschlussbericht ausschließlich aus den bereits vorliegenden Informationen — keine weiteren Tool-Aufrufe. Wenn Informationen fehlen, benenne die Lücken explizit.';
 
@@ -538,6 +558,8 @@ async function toolGetDocumentMetadata({ postid }) {
            p.zusammenfassung, p.schlagwoerter, p.notiz, p.familienmitglied,
            p.richtung::text, p.status::text, p.fremdes_zeichen, p.erfassungsdatum,
            p.metadata,
+           a.postid IS NOT NULL AS hat_arzt, e.postid IS NOT NULL AS hat_bescheid,
+           (a.postid IS NOT NULL OR h.postid IS NOT NULL OR g.postid IS NOT NULL) AS hat_rechnung,
            a.gesamtbetrag AS arzt_betrag, a.behandelte_person,
            a.bestritten_betrag AS arzt_bestritten, a.faelligkeit AS arzt_faelligkeit, a.bezahlt_am AS arzt_bezahlt_am,
            h.gesamtbetrag AS hw_betrag, h.leistung,
@@ -565,13 +587,13 @@ async function toolGetDocumentMetadata({ postid }) {
   // Detailfragen (Doppelabrechnungen, bestrittene Positionen, Aktenkontext) auf
   // teures/ungenaues Vision-Raten ausweichen, obwohl die Daten strukturiert vorliegen.
   const [einzelpositionen, erstattungEinzelpositionen, akten, wiedervorlagen, zahlungslage] = await Promise.all([
-    row.arzt_betrag != null
+    row.hat_arzt
       ? pool.query(`
           SELECT subid AS pos, behandlungs_datum, goa_goz_gebueh_pzn AS ziffer, leistung, begruendung, zusatzangaben, faktor, betrag
           FROM postbuch.arztrechnung_einzelposition WHERE postid = $1 ORDER BY subid
         `, [postid]).then(x => x.rows)
       : Promise.resolve(null),
-    row.erstattungsbetrag != null
+    row.hat_bescheid
       ? pool.query(`
           SELECT ep.subid AS pos, ep.arz_postid, ep.behandelte_person, ep.kostenart, ep.bezugsdatum,
                  ep.rechnungsbetrag, ep.kuerzungsbetrag, ep.erstattungsbetrag,
@@ -599,7 +621,7 @@ async function toolGetDocumentMetadata({ postid }) {
     `, [postid]).then(x => x.rows),
     ermittleZahlungslage(pool, postid),
   ]);
-  const ersetzung = (row.arzt_betrag ?? row.hw_betrag ?? row.gen_betrag) != null
+  const ersetzung = row.hat_rechnung
     ? await ladeErsetzung(pool, postid)
     : null;
   const ersetztDurch = ersetzung?.ersetzt_durch?.postid ?? null;
@@ -750,11 +772,20 @@ function buildAdditiveOp(toolName, input) {
   }
 }
 
+// Der Nutzer entscheidet anhand dieses Textes, ob Inhalt überschrieben wird. Eine
+// Kürzung muss deshalb als solche zu erkennen sein.
+const VERGLEICH_MAX = 400;
+function gekuerzt(text) {
+  return text.length > VERGLEICH_MAX
+    ? `${text.slice(0, VERGLEICH_MAX)}… (gekürzt, insgesamt ${text.length} Zeichen)`
+    : text;
+}
+
 // Vergleicht Vorher/Nachher eines Metadaten-Patches: "lossy" = vorhandener,
 // nicht-leerer Inhalt wird durch etwas anderes ersetzt bzw. ein Schlagwort
 // entfernt. Reines Ergänzen (leeres Feld füllen, Schlagwörter nur hinzufügen,
 // identischer Wert) gilt nicht als verlustbehaftet.
-function computeMetadataLossiness(before, patch) {
+export function computeMetadataLossiness(before, patch) {
   const diffParts = [];
   let lossy = false;
   for (const k of Object.keys(patch)) {
@@ -771,7 +802,7 @@ function computeMetadataLossiness(before, patch) {
       const newVal = (patch[k] ?? '').toString().trim();
       if (oldVal !== '' && oldVal !== newVal) {
         lossy = true;
-        diffParts.push(`${k}: „${oldVal.slice(0, 60)}" → „${newVal.slice(0, 60)}"`);
+        diffParts.push(`${k}: „${gekuerzt(oldVal)}“ → ${newVal ? `„${gekuerzt(newVal)}“` : 'leer'}`);
       }
     }
   }
@@ -923,8 +954,31 @@ async function handleWriteTool(toolName, input, ctx) {
 
 // ── Gemeinsamer Tool-Dispatcher (Provider-unabhängig) ────────────────────────
 
+/** Ein Dokument gilt erst als Quelle, wenn sein Inhalt wirklich vorlag. */
+function merkeGelesen(usedSources, postid, metadaten = {}) {
+  const vorhanden = usedSources.get(postid);
+  if (vorhanden) vorhanden.read = true;
+  else usedSources.set(postid, { postid, ...metadaten, searched: false, read: true });
+}
+
+/** Ergänzt Betreff, Art und Datum für Quellen, die ohne Suche geöffnet wurden. */
+async function ergaenzeQuellen(quellen) {
+  const offen = quellen.filter((s) => s.postid && !s.betreff);
+  if (offen.length === 0) return;
+  try {
+    const r = await pool.query(
+      'SELECT postid, betreff, dokumentart AS art, briefdatum FROM postbuch.postbuch WHERE postid = ANY($1::text[])',
+      [offen.map((s) => s.postid)],
+    );
+    const jeId = new Map(r.rows.map((z) => [z.postid, z]));
+    for (const s of offen) Object.assign(s, jeId.get(s.postid));
+  } catch { /* ohne Metadaten weiter; die ID steht trotzdem da */ }
+}
+
 export async function executeToolCall(toolName, toolInput, ctx) {
   const { settings, meta, usedSources, onProgress } = ctx;
+  // Außerhalb des try: Ein Abbruch beendet den Lauf und ist kein Werkzeugergebnis.
+  pruefeAbbruch(ctx.abortSignal);
 
   if ((toolName === 'get_document_text' || toolName === 'get_document_pdf_vision')
       && ctx.toolCallCount >= MAX_TOOL_CALLS) {
@@ -949,7 +1003,7 @@ export async function executeToolCall(toolName, toolInput, ctx) {
       ctx.toolCallCount++;
       onProgress(`Lese Dokument ${toolInput.postid}…`);
       const result = await toolGetDocumentText(toolInput, settings, meta);
-      if (usedSources.has(toolInput.postid)) usedSources.get(toolInput.postid).read = true;
+      if (!result.error) merkeGelesen(usedSources, toolInput.postid);
       return result;
     }
     if (toolName === 'get_document_pdf_vision') {
@@ -957,15 +1011,14 @@ export async function executeToolCall(toolName, toolInput, ctx) {
       onProgress(`Analysiere ${toolInput.postid} visuell…`);
       const result = await toolGetDocumentPdfVision(toolInput, settings, meta);
       if (result.costUsd) ctx.totalCostUsd += result.costUsd;
-      if (usedSources.has(toolInput.postid)) usedSources.get(toolInput.postid).read = true;
+      if (!result.error) merkeGelesen(usedSources, toolInput.postid);
       return result;
     }
     if (toolName === 'get_document_metadata') {
       const result = await toolGetDocumentMetadata(toolInput);
-      if (result.postid && !usedSources.has(result.postid)) {
-        usedSources.set(result.postid, {
-          postid: result.postid, betreff: result.betreff, briefdatum: result.briefdatum,
-          art: result.art, searched: false, read: true,
+      if (result.postid) {
+        merkeGelesen(usedSources, result.postid, {
+          betreff: result.betreff, briefdatum: result.briefdatum, art: result.art,
         });
       }
       return result;
@@ -1125,7 +1178,7 @@ function buildSubscriptionSystemPrompt(familienKontext, allowWrite) {
 Beim Organisieren ("sorge dafür, dass … in einer Akte sind"): erst relevante Dokumente suchen; mit search_akten eine passende Akte suchen; existiert sie, mit get_akte Vollständigkeit prüfen und nur Fehlendes ergänzen (ist sie vollständig, nichts tun); existiert keine, mit create_akte anlegen und Dokumente zuordnen. Bevorzuge additive Aktionen. Fasse am Ende kurz zusammen, was du geändert hast (mit [Axxxxxx]/[Pxxxxxx]).`
     : `Akten (Dossiers) kannst du LESEN und durchsuchen: search_akten, get_akte, list_akten_for_document. Das Anlegen, Ändern oder Löschen von Akten und Dokument-Metadaten ist in diesem Chat gerade AUSGESCHALTET — die Schreib-Werkzeuge stehen dir daher nicht zur Verfügung. Möchte der Nutzer eine solche Änderung, rufe das Tool request_write_mode mit einer kurzen Begründung auf: Es blendet ihm einen Button ein, mit dem er den Bearbeiten-Modus einschaltet und deine Aufgabe erneut startet. Versuche NICHT, die Änderung zu umgehen.`;
 
-  return `Du bist ein intelligenter Büroassistent, der Fragen zu einem persönlichen Postbuch-Archiv und zur Bedienung von postbuch.net recherchiert UND direkt beantwortet — Recherche und Antwort in einem Zug, ohne Zwischenbericht.
+  return `Du bist ein intelligenter Büroassistent, der Fragen zu einem persönlichen Dokumentenarchiv und zur Bedienung von postbuch.net recherchiert UND direkt beantwortet – Recherche und Antwort in einem Zug, ohne Zwischenbericht.
 Heute ist: ${new Date().toLocaleDateString('de-DE', { year: 'numeric', month: 'long', day: 'numeric' })}.${familienKontext}
 
 Der Gesprächsverlauf (falls vorhanden) und #P/#A-Referenzen aus der Nutzernachricht stehen am Anfang deiner User-Message, nicht hier.
@@ -1219,7 +1272,9 @@ async function callAnthropicFormatEinmal(prov, model, body, keys, ctx) {
       const client = getBedrockClient(prov.apiKey, prov.region);
       // Expliziter Timeout: Ohne ihn lehnt das SDK große max_tokens-Werte ohne
       // Streaming als „dauert länger als 10 Minuten“ ab.
-      data = await client.messages.create(body, { timeout: TIMEOUT_COMPLETION_LANG_MS });
+      data = await client.messages.create(body, {
+        timeout: TIMEOUT_COMPLETION_LANG_MS, ...(ctx.abortSignal ? { signal: ctx.abortSignal } : {}),
+      });
     } else {
       const { response } = await guardedFetch(messagesUrl(prov), {
         method: 'POST',
@@ -1232,6 +1287,7 @@ async function callAnthropicFormatEinmal(prov, model, body, keys, ctx) {
           'content-type': 'application/json',
         },
         body: JSON.stringify(body),
+        ...abbruchFelder(ctx.abortSignal),
       }, { allowPrivate: prov.allowPrivate === true, timeoutMs: TIMEOUT_COMPLETION_LANG_MS });
       const txt = await readLimitedText(response);
       if (!response.ok) throw new Error(`Anthropic API ${response.status}: ${txt.slice(0, 300)}`);
@@ -1240,7 +1296,7 @@ async function callAnthropicFormatEinmal(prov, model, body, keys, ctx) {
   } catch (err) {
     logLlmCall({
       username: ctx.username, kategorie: 'chat', provider: prov.id, model,
-      durationMs: Date.now() - t0, success: false, errorMessage: err.message,
+      durationMs: Date.now() - t0, success: false, errorMessage: protokollFehler(err, ctx.abortSignal),
       correlationId: ctx.correlationId,
     });
     throw err;
@@ -1301,6 +1357,7 @@ function setSlidingCacheBreakpoint(messages) {
 function verdichteWennNoetig(messages, prov, festZeichen, ctx) {
   const n = verdichteVerlauf(messages, prov, { festZeichen });
   if (n > 0) {
+    entferneDenkbloecke(messages); // gelten nur bei unveränderter Vorgeschichte
     ctx.onProgress('Ältere Rechercheergebnisse verdichtet');
     console.log(`[chat] Verlauf verdichtet: ${n} Einträge gekürzt (Kontextbudget)`);
   }
@@ -1335,6 +1392,7 @@ async function runAnthropicResearchLoop(prov, model, systemPrompt, initialMessag
 
   const festZeichen = systemPrompt.length + JSON.stringify(anthropicToolsFor(ctx)).length;
   for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
+    pruefeAbbruch(ctx.abortSignal);
     verdichteWennNoetig(messages, prov, festZeichen, ctx);
     setSlidingCacheBreakpoint(messages);
     const response = await callAnthropicFormat(prov, model, {
@@ -1358,15 +1416,19 @@ async function runAnthropicResearchLoop(prov, model, systemPrompt, initialMessag
     messages.push({ role: 'user', content: toolResults });
   }
 
-  // Rundenlimit erreicht → Abschlussbericht erzwingen (ohne Tools, damit kein
-  // weiterer Tool-Call möglich ist und ein echter Bericht entsteht)
+  // Rundenlimit erreicht → Abschlussbericht erzwingen. Der Verlauf enthält
+  // Werkzeugaufrufe, deshalb bleibt die Werkzeugliste stehen; tool_choice 'none'
+  // verhindert weitere Aufrufe. Die Aufforderung hängt an der letzten
+  // Nutzernachricht mit den Werkzeugergebnissen. So bleiben Cache-Präfix und
+  // Denkblöcke gültig.
   if (roundsExhausted) {
     ctx.onProgress('Fasse Rechercheergebnisse zusammen…');
-    messages.push({ role: 'user', content: [{ type: 'text', text: FORCE_REPORT_MSG }] });
+    messages[messages.length - 1].content.push({ type: 'text', text: FORCE_REPORT_MSG });
     verdichteWennNoetig(messages, prov, festZeichen, ctx);
     setSlidingCacheBreakpoint(messages);
     const response = await callAnthropicFormat(prov, model, {
-      model, max_tokens: anthropicMaxTokens(prov, model), system: systemParam, ...thinkingFields, messages,
+      model, max_tokens: anthropicMaxTokens(prov, model), system: systemParam,
+      tools: anthropicToolsFor(ctx), tool_choice: { type: 'none' }, messages, ...thinkingFields,
     }, keys, ctx);
     surfaceThinking(response.content);
     const textBlocks = (response.content || []).filter(b => b.type === 'text');
@@ -1385,7 +1447,7 @@ async function callOpenAIChat(prov, model, body, keys, ctx) {
     const headers = { 'content-type': 'application/json' };
     if (prov.apiKey) headers.Authorization = `Bearer ${prov.apiKey}`;
     const post = (requestBody) => guardedFetch(chatCompletionsUrl(prov), {
-      method: 'POST', headers, body: JSON.stringify(requestBody),
+      method: 'POST', headers, body: JSON.stringify(requestBody), ...abbruchFelder(ctx.abortSignal),
     }, { allowPrivate: prov.allowPrivate === true, timeoutMs: TIMEOUT_COMPLETION_LANG_MS });
 
     const reasoningContext = body.tools ? 'tools' : 'plain';
@@ -1423,7 +1485,7 @@ async function callOpenAIChat(prov, model, body, keys, ctx) {
   } catch (err) {
     logLlmCall({
       username: ctx.username, kategorie: 'chat', provider: prov.id, model,
-      durationMs: Date.now() - t0, success: false, errorMessage: err.message,
+      durationMs: Date.now() - t0, success: false, errorMessage: protokollFehler(err, ctx.abortSignal),
       correlationId: ctx.correlationId,
     });
     throw err;
@@ -1456,6 +1518,7 @@ async function runOpenAIResearchLoop(prov, model, systemPrompt, initialMessages,
 
   const festZeichen = JSON.stringify(openaiToolsFor(ctx)).length;
   for (let round = 0; round < MAX_AGENT_ROUNDS; round++) {
+    pruefeAbbruch(ctx.abortSignal);
     verdichteWennNoetig(messages, prov, festZeichen, ctx);
     const data = await callOpenAIChat(prov, model, {
       model, ...openaiMaxTokens(prov), messages, tools: openaiToolsFor(ctx),
@@ -1483,7 +1546,7 @@ async function runOpenAIResearchLoop(prov, model, systemPrompt, initialMessages,
     messages.push({ role: 'user', content: FORCE_REPORT_MSG });
     verdichteWennNoetig(messages, prov, festZeichen, ctx);
     const data = await callOpenAIChat(prov, model, {
-      model, ...openaiMaxTokens(prov), messages, tool_choice: 'none', tools: OPENAI_TOOLS,
+      model, ...openaiMaxTokens(prov), messages, tool_choice: 'none', tools: openaiToolsFor(ctx),
       ...(openAIPromptCachePolicy({ provider: prov, model }) || {}),
     }, keys, ctx);
     const msg = normalisiereNachricht(data.choices?.[0]?.message);
@@ -1495,7 +1558,7 @@ async function runOpenAIResearchLoop(prov, model, systemPrompt, initialMessages,
 
 // ── Synthese-Streaming (alle Provider) ────────────────────────────────────────
 
-async function streamAnthropicDirect(prov, model, prompt, system, keys, onToken, onThinking, viaMcp) {
+async function streamAnthropicDirect(prov, model, prompt, system, keys, onToken, onThinking, viaMcp, abortSignal) {
   const thinkingFields = buildThinkingBodyFields(resolveThinkingPolicy({ model, viaMcp }));
   const res = await mitGrenzRueckfall(prov, model, {
     model, max_tokens: anthropicMaxTokens(prov, model), system, stream: true, ...thinkingFields,
@@ -1509,6 +1572,7 @@ async function streamAnthropicDirect(prov, model, prompt, system, keys, onToken,
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
+      ...abbruchFelder(abortSignal),
     }, { allowPrivate: prov.allowPrivate === true, timeoutMs: TIMEOUT_COMPLETION_LANG_MS });
     if (!response.ok) {
       const err = await readLimitedText(response).catch(() => '');
@@ -1542,13 +1606,15 @@ async function streamAnthropicDirect(prov, model, prompt, system, keys, onToken,
   return usage;
 }
 
-async function streamBedrock(prov, model, prompt, system, keys, onToken, onThinking, viaMcp) {
+async function streamBedrock(prov, model, prompt, system, keys, onToken, onThinking, viaMcp, abortSignal) {
   const thinkingFields = buildThinkingBodyFields(resolveThinkingPolicy({ model, viaMcp }));
   const client = getBedrockClient(prov.apiKey, prov.region);
   const stream = await mitGrenzRueckfall(prov, model, {
     model, max_tokens: anthropicMaxTokens(prov, model), system, stream: true, ...thinkingFields,
     messages: [{ role: 'user', content: prompt }],
-  }, (body) => client.messages.create(body, { timeout: TIMEOUT_COMPLETION_LANG_MS }));
+  }, (body) => client.messages.create(body, {
+    timeout: TIMEOUT_COMPLETION_LANG_MS, ...(abortSignal ? { signal: abortSignal } : {}),
+  }));
   const usage = { input_tokens: null, output_tokens: null };
   for await (const evt of stream) {
     if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta') onToken(evt.delta.text);
@@ -1559,7 +1625,7 @@ async function streamBedrock(prov, model, prompt, system, keys, onToken, onThink
   return usage;
 }
 
-async function streamOpenAI(prov, model, prompt, system, keys, onToken, viaMcp) {
+async function streamOpenAI(prov, model, prompt, system, keys, onToken, viaMcp, abortSignal) {
   const headers = { 'content-type': 'application/json' };
   if (prov.apiKey) headers.Authorization = `Bearer ${prov.apiKey}`;
   const baseBody = {
@@ -1571,7 +1637,7 @@ async function streamOpenAI(prov, model, prompt, system, keys, onToken, viaMcp) 
     ],
   };
   const post = (requestBody) => guardedFetch(chatCompletionsUrl(prov), {
-    method: 'POST', headers, body: JSON.stringify(requestBody),
+    method: 'POST', headers, body: JSON.stringify(requestBody), ...abbruchFelder(abortSignal),
   }, { allowPrivate: prov.allowPrivate === true, timeoutMs: TIMEOUT_COMPLETION_LANG_MS });
 
   // Synthese hat keine Tools ('plain'-Kontext) — derselbe Lernmechanismus wie
@@ -1681,11 +1747,8 @@ export async function runChatAgent(userMessage, history, username, role, writeEn
   if (!useSubscriptionAgent) {
     // Lokale Provider (Ollama/LM Studio) laufen ohne Auth — nur die Cloud-Ziele
     // brauchen zwingend einen Key.
-    if (['anthropic', 'bedrock'].includes(researchProv.typ) && !researchProv.apiKey) {
+    if (brauchtSchluessel(researchProv) && !researchProv.apiKey) {
       throw new Error(`API-Key für Recherche-Provider "${researchProv.label}" nicht konfiguriert.`);
-    }
-    if (researchProv.id === 'openai' && !researchProv.apiKey) {
-      throw new Error('OpenAI API-Key nicht konfiguriert (llm_openai_key)');
     }
     // Der Chat-Agent braucht Tool-Calling — ohne das läuft die Recherche ins Leere.
     if (researchProv.caps?.tools === false) {
@@ -1723,7 +1786,7 @@ Arbeitsweise beim Organisieren ("sorge dafür, dass … in einer Akte sind"):
 Bevorzuge additive Aktionen; destruktive nur auf klaren Wunsch. Berichte am Ende knapp, welche Änderungen du vorgenommen (oder zur Bestätigung vorgemerkt) hast, mit [Axxxxxx]/[Pxxxxxx].`
     : `Akten (Dossiers) kannst du LESEN und durchsuchen: search_akten, get_akte, list_akten_for_document. Das Anlegen, Ändern oder Löschen von Akten und Dokument-Metadaten ist in diesem Chat gerade AUSGESCHALTET — die Schreib-Werkzeuge stehen dir daher nicht zur Verfügung. Möchte der Nutzer eine solche Änderung, rufe das Tool request_write_mode mit einer kurzen Begründung auf: Es blendet ihm einen Button ein, mit dem er den Bearbeiten-Modus einschaltet und deine Aufgabe erneut startet.`;
 
-  const systemPrompt = `Du bist ein Forschungsassistent, der Dokumente aus einem persönlichen Postbuch-Archiv und die Anwenderdokumentation von postbuch.net recherchiert.
+  const systemPrompt = `Du bist ein Forschungsassistent, der Dokumente aus einem persönlichen Archiv in postbuch.net und die Anwenderdokumentation von postbuch.net recherchiert.
 Heute ist: ${new Date().toLocaleDateString('de-DE', { year: 'numeric', month: 'long', day: 'numeric' })}.${familienKontext}
 
 Deine Aufgabe: Sammle alle relevanten Informationen um die Frage des Nutzers beantworten zu können.
@@ -1756,16 +1819,18 @@ Format deines Abschlussberichts:
 Antwortsprache: Deutsch.`;
 
   const initialMessages = [];
-  if (history.length > 0) {
-    for (const msg of history.slice(-6)) {
-      initialMessages.push({ role: msg.role, content: msg.content });
-    }
+  for (const msg of history.slice(-6)) {
+    // Der Ausschnitt muss mit einer Nutzernachricht beginnen; leere Nachrichten
+    // lehnen die Schnittstellen ab.
+    if (!msg.content?.trim()) continue;
+    if (initialMessages.length === 0 && msg.role !== 'user') continue;
+    initialMessages.push({ role: msg.role, content: msg.content });
   }
   initialMessages.push({ role: 'user', content: userMessage });
 
   const ctx = {
     settings, meta, costMap, username, role, allowWrite, correlationId, onProgress,
-    viaMcp, onThinking,
+    viaMcp, onThinking, abortSignal,
     usedSources: new Map(),
     toolCallCount: 0,
     totalCostUsd: 0,
@@ -1829,7 +1894,7 @@ Antwortsprache: Deutsch.`;
     } catch (err) {
       logLlmCall({
         username, kategorie: 'chat', provider: 'subscription', model: synthesisModel,
-        durationMs: Date.now() - t0, success: false, errorMessage: err.message, correlationId,
+        durationMs: Date.now() - t0, success: false, errorMessage: protokollFehler(err, abortSignal), correlationId,
       });
       throw err;
     }
@@ -1860,11 +1925,14 @@ Antwortsprache: Deutsch.`;
       researchReport = await runAnthropicResearchLoop(researchProv, researchModel, systemPrompt, initialMessages, keys, ctx);
     }
 
+    pruefeAbbruch(abortSignal);
+
     // ── Phase 2: Synthese ───────────────────────────────────────────────────
     onProgress('Formuliere Antwort…');
 
-    const sourceList = [...ctx.usedSources.values()]
-      .filter(s => s.read)
+    const gelesen = [...ctx.usedSources.values()].filter(s => s.read);
+    await ergaenzeQuellen(gelesen);
+    const sourceList = gelesen
       .sort((a, b) => (b.briefdatum || '').localeCompare(a.briefdatum || ''));
 
     const sourcesContext = sourceList.length > 0
@@ -1913,7 +1981,13 @@ Forschungsbericht des Research-Agents:
 ${researchReport}${sourcesContext}
 
 Beantworte die Frage des Nutzers anhand des Forschungsberichts.${actionsContext} Zitiere alle genutzten Archivdokumente inline als [Pxxxxxx]; Hilfequellen werden separat angezeigt.`
-      : `Frage des Nutzers: ${userMessage}
+      : (sourcesContext || actionsContext)
+        ? `Frage des Nutzers: ${userMessage}
+
+Die Recherche hat keinen Bericht geliefert.${sourcesContext}${actionsContext}
+
+Sage offen, dass die Frage damit nicht vollständig beantwortet werden konnte. Nenne die gefundenen Quellen (Archivdokumente inline als [Pxxxxxx]) und die Änderungen, falls es welche gab, ohne ihren Inhalt zu erfinden.`
+        : `Frage des Nutzers: ${userMessage}
 
 Es wurden keine relevanten Dokumente gefunden. Informiere den Nutzer freundlich, dass keine passenden Unterlagen im Archiv vorhanden sind.`;
 
@@ -1921,16 +1995,16 @@ Es wurden keine relevanten Dokumente gefunden. Informiere den Nutzer freundlich,
     let synthesisUsage;
     try {
       if (synthesisProv.typ === 'openai-compatible') {
-        synthesisUsage = await streamOpenAI(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.viaMcp);
+        synthesisUsage = await streamOpenAI(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.viaMcp, abortSignal);
       } else if (synthesisProv.typ === 'bedrock') {
-        synthesisUsage = await streamBedrock(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.onThinking, ctx.viaMcp);
+        synthesisUsage = await streamBedrock(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.onThinking, ctx.viaMcp, abortSignal);
       } else {
-        synthesisUsage = await streamAnthropicDirect(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.onThinking, ctx.viaMcp);
+        synthesisUsage = await streamAnthropicDirect(synthesisProv, synthesisModel, synthesisPrompt, synthesisSystem, keys, collectToken, ctx.onThinking, ctx.viaMcp, abortSignal);
       }
     } catch (err) {
       logLlmCall({
         username, kategorie: 'chat', provider: synthesisProv.id, model: synthesisModel,
-        durationMs: Date.now() - t0, success: false, errorMessage: err.message, correlationId,
+        durationMs: Date.now() - t0, success: false, errorMessage: protokollFehler(err, abortSignal), correlationId,
       });
       throw err;
     }
@@ -1956,21 +2030,12 @@ Es wurden keine relevanten Dokumente gefunden. Informiere den Nutzer freundlich,
   // Quellen die im finalen Text als [Pxxxxxx]/[Axxxxxx] erscheinen extrahieren
   const mentionedIds = new Set([...fullAnswer.matchAll(/\[([PA])(\d{6})\]/g)].map(m => m[1] + m[2]));
 
-  const finalSources = [...ctx.usedSources.values()]
-    .filter(s => s.read || mentionedIds.has(s.postid || s.akteid))
+  const genutzt = [...ctx.usedSources.values()]
+    .filter(s => s.read || mentionedIds.has(s.postid || s.akteid));
+  await ergaenzeQuellen(genutzt);
+  const finalSources = genutzt
     .sort((a, b) => (b.briefdatum || '').localeCompare(a.briefdatum || ''));
 
-  // Für Quellen ohne Metadaten: nochmals aus DB laden (nur Dokumente)
-  for (const s of finalSources.filter(s => s.postid && !s.betreff && mentionedIds.has(s.postid))) {
-    try {
-      const r = await pool.query(`SELECT betreff, dokumentart AS art, briefdatum FROM postbuch.postbuch WHERE postid = $1`, [s.postid]);
-      if (r.rows.length > 0) {
-        s.betreff = r.rows[0].betreff;
-        s.art = r.rows[0].art;
-        s.briefdatum = r.rows[0].briefdatum;
-      }
-    } catch { /* ignorieren */ }
-  }
 
   return {
     answer: fullAnswer,

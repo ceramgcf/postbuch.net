@@ -16,9 +16,9 @@
  *   3: Duplikaterkennung
  *   4: Duplikat-Handling
  *   5: Ablage-Sortierung
- *   6: Discord-Benachrichtigung
- *   7: PDF-Rotation
- *   8: Datenbank-Insert
+ *   6: PDF-Rotation
+ *   7: Datenbank-Insert
+ *   8: Benachrichtigung (Discord + Push), erst nach dem DB-Commit
  *   9: Embedding + Cache
  */
 
@@ -36,7 +36,7 @@ import * as discord from '../lib/discord.js';
 import * as llm from '../lib/llm.js';
 import * as pdf from '../lib/pdf.js';
 import { scanQrCodes } from '../lib/qr.js';
-import { uebernehmeGirocode } from '../lib/girocode.js';
+import { leereUngueltigeIbans, uebernehmeGirocode } from '../lib/girocode.js';
 import {
   generateAndStoreEmbedding, fetchEmbeddingForExtractedData,
   activeSignature as aktuelleEmbeddingSignatur,
@@ -57,6 +57,7 @@ import * as documentInserter from './document-inserter.js';
 import { aktualisiereZahlstatus, zuCent } from './rechnung-zahlung.js';
 import { gleichePersonAb } from '../lib/personen-abgleich.js';
 import { sendPushToAllUsers } from '../lib/webpush.js';
+import { formatDatum, heuteISO } from '../lib/datum.js';
 import { uiLog } from '../log.js';
 import { appLog } from '../app-log.js';
 import { trashName } from './document-replace.js';
@@ -65,6 +66,8 @@ import * as pipelineFileJournal from './pipeline-file-journal.js';
 import { oeffneSichereErsetzung } from './reprocess-protection.js';
 import { setzeBescheidwirkungZurueck } from './periodenabschluss.js';
 import { sperrePeriodenGeteilt } from './perioden-sperre.js';
+import { findeFestePeriode } from './rechnung-patient.js';
+import { toStr } from '../lib/coerce.js';
 
 // ── In-Flight-Registry ────────────────────────────────────────────────────────
 // Verhindert Doppelverarbeitung derselben OneDrive-Datei wenn Webhook und
@@ -159,13 +162,9 @@ function buildDiscordSuccessMessage(data, finalPostID, isDuplicate, webUrl, isRe
   }
 
   return `${header}
-Ich habe das Dokument "**${pb.betreff || '(kein Betreff)'}**" vom ${pb.briefdatum || '(kein Datum)'} erkannt und es mit Schlüssel ${finalPostID} als [${pb.dateiname || 'Dokument'}.pdf](${webUrl || '#'}) abgelegt.${hint}
+Ich habe das Dokument "**${pb.betreff || '(kein Betreff)'}**" vom ${formatDatum(pb.briefdatum) || '(kein Datum)'} erkannt und es mit Schlüssel ${finalPostID} als [${pb.dateiname || 'Dokument'}.pdf](${webUrl || '#'}) abgelegt.${hint}
 
 Der Vertrauensgrad war ${qf.vertrauensgrad || '?'} (${qf.sicherheitsgrad || '?'}).${warnLines ? ' Ich weise auf Folgendes hin:\n' + warnLines : ''}`;
-}
-
-function todayISO() {
-  return new Date().toISOString().split('T')[0];
 }
 
 /**
@@ -178,7 +177,7 @@ function todayISO() {
 function buildPushSuccessPayload(data, finalPostID, isDuplicateReplace, isReprocessing, settings) {
   const pb = data.postbuch || {};
   const betreff = pb.betreff || '(kein Betreff)';
-  const datum   = pb.briefdatum || '';
+  const datum   = formatDatum(pb.briefdatum);
 
   let title, body;
   if (isReprocessing) {
@@ -202,6 +201,32 @@ function buildPushSuccessPayload(data, finalPostID, isDuplicateReplace, isReproc
     url,
     requireInteraction: false,
   };
+}
+
+/** Meldet ein gespeichertes Dokument an Discord und Push. Wirft nie. */
+async function meldeErfolg({
+  extractedData, finalPostID, webUrl, dateiname, isReprocessing, isDuplicateReplace, manuell, settings,
+}) {
+  try {
+    // Kategorie: bei Wiederverarbeitung 'reprocess', sonst 'new_doc' (auch bei Duplikat-Ersetzung,
+    // weil aus Nutzersicht ein neues bzw. verbessertes Dokument erscheint).
+    const push = buildPushSuccessPayload(extractedData, finalPostID, isDuplicateReplace, isReprocessing, settings);
+    if (manuell) {
+      push.title = '📥 Dokument manuell abgelegt';
+      push.body = `${finalPostID}: ${dateiname}`;
+    }
+    sendPushToAllUsers(push, { category: isReprocessing ? 'reprocess' : 'new_doc' })
+      .catch((e) => console.warn('[doc-processor] Push-Fehler:', e.message));
+
+    await discord.sendMessage(
+      manuell
+        ? `### 📥 Manuell abgelegt\nDas Dokument [${dateiname}](${webUrl || '#'}) wurde ohne KI-Auswertung mit Schlüssel ${finalPostID} abgelegt.`
+        : buildDiscordSuccessMessage(extractedData, finalPostID, isDuplicateReplace, webUrl, isReprocessing),
+      settings,
+    );
+  } catch (e) {
+    appLog('WARN', 'doc-processor', `Erfolgsmeldung für ${finalPostID} fehlgeschlagen: ${e.message}`, { entity: 'postbuch', entityId: finalPostID });
+  }
 }
 
 function sha256Hex(buffer) {
@@ -886,6 +911,8 @@ export async function processDocument(input, jobId, stepOffset = 0) {
     let preservedEstg35aIrrelevant = false;
     let preservedZahlungen = [];
     let preservedArzWorkflow = null;
+    let patientGewechselt = false;
+    let preservedEinreichungsseiten = null; // { von, bis } – nur bei Abweichung von der KI-Angabe
     let preservedPostbuchWorkflow = null;
     let preservedWiedervorlagen = [];
     let preservedSaldoQuelleIds = [];
@@ -975,38 +1002,14 @@ export async function processDocument(input, jobId, stepOffset = 0) {
     // Ab hier: onedriveFileId aktualisieren (Datei wurde verschoben)
     onedriveFileId = newFileId;
 
-    // ─── PHASE 6: Discord + Push-Benachrichtigung ───
-    tracker.setStep(jobId, stepOffset + 6, 'Benachrichtigung');
-    const isReprocessing = !!input.modifyPostID;
-    const isDuplicateReplace = shouldReplace && !isReprocessing;
-    await discord.sendMessage(
-      manuell
-        ? `### 📥 Manuell abgelegt\nDas Dokument [${newFileName}](${webUrl || '#'}) wurde ohne KI-Auswertung mit Schlüssel ${finalPostID} abgelegt.`
-        : buildDiscordSuccessMessage(extractedData, finalPostID, isDuplicateReplace, webUrl, isReprocessing),
-      settings
-    );
-    // Push-Benachrichtigung (fire-and-forget, kein Fehler nach oben).
-    // Kategorie: bei Wiederverarbeitung 'reprocess', sonst 'new_doc' (auch bei Duplikat-Ersetzung,
-    // weil aus Nutzersicht ein neues bzw. verbessertes Dokument erscheint).
-    const successCategory = isReprocessing ? 'reprocess' : 'new_doc';
-    const pushErfolg = buildPushSuccessPayload(extractedData, finalPostID, isDuplicateReplace, isReprocessing, settings);
-    if (manuell) {
-      pushErfolg.title = '📥 Dokument manuell abgelegt';
-      pushErfolg.body = `${finalPostID}: ${newFileName}`;
-    }
-    sendPushToAllUsers(
-      pushErfolg,
-      { category: successCategory },
-    ).catch((e) => console.warn('[doc-processor] Push-Fehler:', e.message));
-
-    // ─── PHASE 7: PDF-Rotation ───
+    // ─── PHASE 6: PDF-Rotation ───
     // Beim Resume wurde PDF nicht heruntergeladen → jetzt nachholen (billig, keine KI-Kosten)
     if (!pdfOriginal) pdfOriginal = await storage.download(onedriveFileId);
     let pdfFinal = pdfOriginal;
     const rotation = Number(extractedData.rotation || 0);
     if (rotation > 0) {
       startPhase();
-      tracker.setStep(jobId, stepOffset + 7, 'PDF rotieren');
+      tracker.setStep(jobId, stepOffset + 6, 'PDF rotieren');
       // rotation ist die erkannte Verdrehung; die Korrektur ist der Gegenwinkel
       const correctionAngle = (360 - rotation) % 360;
       pdfFinal = await pdf.rotatePdf(pdfOriginal, correctionAngle);
@@ -1026,9 +1029,9 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       lastModified: importMeta.lastModified || null,
     };
 
-    // ─── PHASE 8: Datenbank-Inserts ───
+    // ─── PHASE 7: Datenbank-Inserts ───
     startPhase();
-    tracker.setStep(jobId, stepOffset + 8, 'Datenbank-Insert');
+    tracker.setStep(jobId, stepOffset + 7, 'Datenbank-Insert');
     if (tracker.isCancelled(jobId)) throw new CancellationError();
 
     const sicherheitsgrad = Number(extractedData.qualityFlags?.sicherheitsgrad || 0);
@@ -1126,9 +1129,13 @@ export async function processDocument(input, jobId, stepOffset = 0) {
         `SELECT behandelte_person FROM postbuch.arztrechnung WHERE postid = $1`,
         [resolvedMatchID]
       )).rows[0]?.behandelte_person;
-      await sperrePeriodenGeteilt(dbWriter, ['PKV', 'Beihilfe'].map((kostentraeger) => ({
-        person: arzPerson, kostentraeger,
-      })));
+      const neuerPatient = zielRechnungstabelle === 'arztrechnung'
+        ? toStr(extractedData.arztrechnung?.behandeltePerson)
+        : arzPerson ?? null;
+      // Die neu erkannte Person gleich mitsperren: Der Trigger der neuen Zeile
+      // liest deren Perioden, und die feste Reihenfolge gilt für beide.
+      await sperrePeriodenGeteilt(dbWriter, [arzPerson, neuerPatient].flatMap((person) =>
+        ['PKV', 'Beihilfe'].map((kostentraeger) => ({ person, kostentraeger }))));
 
       const arzWorkflowResult = await dbWriter.query(
         // bre_unbeachtlich als NULLIF: nur ein gesetztes Häkchen zählt als
@@ -1140,6 +1147,33 @@ export async function processDocument(input, jobId, stepOffset = 0) {
         [resolvedMatchID]
       );
       preservedArzWorkflow = arzWorkflowResult.rows[0] || null;
+
+      // Periodennummern gelten nur zusammen mit der Person. Erkennt die
+      // Neuanalyse eine andere, ordnet der Trigger die Rechnung deren
+      // sammelnden Perioden zu.
+      patientGewechselt = !!preservedArzWorkflow && (arzPerson ?? null) !== neuerPatient;
+      if (patientGewechselt) {
+        const fest = await findeFestePeriode(dbWriter, arzPerson, preservedArzWorkflow);
+        if (fest) {
+          throw new Error(`Wiederverarbeitung gesperrt: Die Analyse erkennt eine andere behandelte Person, die Rechnung liegt aber in der ${fest.kostentraeger}-Periode ${fest.periode} von ${arzPerson}, die nicht mehr sammelt.`);
+        }
+      }
+
+      // Einreichungsseiten setzt zunächst die KI. Weicht der gespeicherte
+      // Bereich von ihrer damaligen Angabe ab, hat ihn der Nutzer festgelegt.
+      const seitenRow = (await dbWriter.query(
+        `SELECT a.einreichung_seite_von AS von, a.einreichung_seite_bis AS bis,
+                p.metadata -> 'arztrechnung' AS ki
+           FROM postbuch.arztrechnung a JOIN postbuch.postbuch p USING (postid)
+          WHERE a.postid = $1`,
+        [resolvedMatchID]
+      )).rows[0];
+      if (seitenRow) {
+        const ki = documentInserter.leseEinreichungsseiten(seitenRow.ki);
+        if (seitenRow.von !== ki.von || seitenRow.bis !== ki.bis) {
+          preservedEinreichungsseiten = { von: seitenRow.von, bis: seitenRow.bis };
+        }
+      }
 
       preservedWiedervorlagen = (await dbWriter.query(
         `SELECT wv_id, faellig_am, aktion, erledigt, created_at, push_notified_on
@@ -1294,6 +1328,11 @@ export async function processDocument(input, jobId, stepOffset = 0) {
     }
     endPhase('QR-Codes');
 
+    // Verlesene IBAN leeren, bevor der GiroCode das Feld füllen kann.
+    if (leereUngueltigeIbans(extractedData).length > 0) {
+      appLog('WARN', 'doc-processor', 'Gelesene IBAN ungültig (Länge oder Prüfziffer) – Feld bleibt leer', { entity: 'postbuch', entityId: finalPostID });
+    }
+
     // Genau ein GiroCode auf einer Rechnung: Überweisungsdaten aus dem Code
     // statt aus dem gedruckten Text. Vor dem Postbuch-Insert, damit auch die
     // gespeicherten KI-Metadaten den übernommenen Stand zeigen.
@@ -1338,7 +1377,7 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       [
         finalPostID,
         extractedData.postbuch?.briefdatum || null,
-        existingErfassungsdatum || todayISO(),
+        existingErfassungsdatum || heuteISO(),
         kontakt,
         extractedData.postbuch?.fremdesZeichen || null,
         extractedData.dokumentart,
@@ -1526,8 +1565,8 @@ export async function processDocument(input, jobId, stepOffset = 0) {
         if (preservedArzWorkflow) {
           const restored = await dbWriter.query(
             `UPDATE postbuch.arztrechnung
-                SET abrechnungsperiode_pkv = $1,
-                    abrechnungsperiode_beihilfe = $2,
+                SET abrechnungsperiode_pkv = CASE WHEN $7::boolean THEN abrechnungsperiode_pkv ELSE $1::int END,
+                    abrechnungsperiode_beihilfe = CASE WHEN $7::boolean THEN abrechnungsperiode_beihilfe ELSE $2::int END,
                     pkv_satz_override = $3,
                     beihilfe_satz_override = $4,
                     bre_unbeachtlich = COALESCE($6::boolean, false)
@@ -1539,11 +1578,29 @@ export async function processDocument(input, jobId, stepOffset = 0) {
               preservedArzWorkflow.beihilfe_satz_override,
               finalPostID,
               preservedArzWorkflow.bre_unbeachtlich,
+              patientGewechselt,
             ]
           );
           const hatArzWorkflow = Object.values(preservedArzWorkflow).some(v => v != null);
           if (hatArzWorkflow && restored.rowCount !== 1) {
             throw new Error('Arztrechnungs-Workflowzustand konnte nicht wiederhergestellt werden');
+          }
+        }
+
+        // Ein Bereich außerhalb der neuen Datei gilt dort nicht mehr.
+        if (preservedEinreichungsseiten && zielRechnungstabelle === 'arztrechnung') {
+          const { von, bis } = preservedEinreichungsseiten;
+          if (bis == null || bis <= await pdf.countPdfPages(pdfFinal)) {
+            await dbWriter.query(
+              `UPDATE postbuch.arztrechnung
+                  SET einreichung_seite_von = $1, einreichung_seite_bis = $2
+                WHERE postid = $3`,
+              [von, bis, finalPostID]
+            );
+          } else {
+            appLog('INFO', 'doc-processor',
+              `Einreichungsseiten ${von}-${bis} liegen außerhalb der neuen Datei und entfallen`,
+              { entity: 'postbuch', entityId: finalPostID });
           }
         }
 
@@ -1687,6 +1744,18 @@ export async function processDocument(input, jobId, stepOffset = 0) {
       ).catch((e) => console.warn(`[doc-processor] Token-Log-Zuordnung fehlgeschlagen: ${e.message}`));
     }
 
+    // ─── PHASE 8: Benachrichtigung ───
+    // Erst jetzt ist das Dokument gespeichert. Ein Fehler beim Melden darf den
+    // Lauf nicht mehr scheitern lassen.
+    tracker.setStep(jobId, stepOffset + 8, 'Benachrichtigung');
+    await meldeErfolg({
+      extractedData, finalPostID, webUrl: movedFileMeta.webUrl, dateiname: movedFileMeta.name,
+      isReprocessing: !!input.modifyPostID,
+      isDuplicateReplace: shouldReplace && !input.modifyPostID,
+      manuell: !!manuell,
+      settings,
+    });
+
     if (ebPending) {
       documentInserter.starteErstattungsbescheidVerarbeitung(
         finalPostID,
@@ -1704,7 +1773,7 @@ export async function processDocument(input, jobId, stepOffset = 0) {
     tracker.setStep(jobId, stepOffset + 9, 'Embedding + Cache');
 
     // Parallele Operationen: PDF-Cache, Aktenzugehörigkeit
-    // (Embedding wurde bereits in Phase 8 gespeichert)
+    // (Embedding wurde bereits in Phase 7 gespeichert)
     const parallelOps = [
       storePdfInCache(finalPostID, pdfFinal).catch(e => {
         console.error(`[doc-processor] PDF-Cache fehlgeschlagen: ${e.message}`);
@@ -1885,10 +1954,11 @@ export async function processDocument(input, jobId, stepOffset = 0) {
         const _s1BufferJobId = input._retrySourceJobId || jobId;
         await pool.query(
           `INSERT INTO postbuch._scan_retry_queue AS q
-            (job_id, original_filename, local_file_path, next_retry_at, last_error)
-           VALUES ($1, $2, $3, now() + interval '30 minutes', $4)
+            (job_id, original_filename, local_file_path, next_retry_at, last_error, eingang)
+           VALUES ($1, $2, $3, now() + interval '30 minutes', $4, $5::jsonb)
            ON CONFLICT (job_id) DO UPDATE
              SET last_error    = EXCLUDED.last_error,
+                 eingang       = EXCLUDED.eingang,
                  status        = CASE WHEN q.retry_count >= q.max_retries THEN 'manual_only' ELSE q.status END,
                  -- Den Abstand hat die Übernahme des Versuchs schon gesetzt. Ein
                  -- ausgeschöpfter Eintrag hat keinen nächsten Versuch; seine
@@ -1900,6 +1970,7 @@ export async function processDocument(input, jobId, stepOffset = 0) {
             input.filename || `scan_${_s1BufferJobId}.pdf`,
             path.join(SCAN_BUFFER_DIR, `${_s1BufferJobId}.pdf`),
             failReason,
+            JSON.stringify(auftraege.eingangOhnePuffer(input)),
           ]
         ).catch(e => console.error(`[doc-processor] _scan_retry_queue INSERT fehlgeschlagen: ${e.message}`));
       }
@@ -1976,7 +2047,7 @@ export async function inboxHatKopie(pdfBuffer) {
  *
  * @returns {Promise<{ ok: boolean, fehler?: string }>}
  */
-export async function verwirfZurueckgestellt({ jobId, storageId, storageBackend, pufferJobId, label, praefix = 'Abgebrochen', ohneFehleintrag = false }) {
+export async function verwirfZurueckgestellt({ jobId, storageId, storageBackend, pufferJobId, label, praefix = 'Abgebrochen', ohneFehleintrag = false, eingang = null }) {
   const name = String(label || 'Dokument').replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
   const trashDateiname = `[${praefix}] ${name} ${Date.now()}.pdf`;
   try {
@@ -2016,13 +2087,14 @@ export async function verwirfZurueckgestellt({ jobId, storageId, storageBackend,
     } else if (pufferJobId) {
       await pool.query(
         `INSERT INTO postbuch._scan_retry_queue
-           (job_id, original_filename, local_file_path, next_retry_at, last_error, status)
-         VALUES ($1, $2, $3, now(), $4, 'manual_only')
+           (job_id, original_filename, local_file_path, next_retry_at, last_error, status, eingang)
+         VALUES ($1, $2, $3, now(), $4, 'manual_only', $5::jsonb)
          ON CONFLICT (job_id) DO UPDATE
            SET last_error = EXCLUDED.last_error, next_retry_at = now()`,
         [pufferJobId, label || `scan_${pufferJobId}.pdf`,
           path.join(SCAN_BUFFER_DIR, `${pufferJobId}.pdf`),
-          `Verwerfen fehlgeschlagen: ${err.message}`.slice(0, 500)],
+          `Verwerfen fehlgeschlagen: ${err.message}`.slice(0, 500),
+          eingang ? JSON.stringify(auftraege.eingangOhnePuffer(eingang)) : null],
       ).catch((e) => console.error(`[doc-processor] Puffer ${pufferJobId} nicht als Eingang vermerkt: ${e.message}`));
     }
     return { ok: false, fehler: err.message };

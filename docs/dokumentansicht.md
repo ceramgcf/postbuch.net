@@ -232,7 +232,14 @@ wird. Die alte Datei wandert
 in den Ordner **`<postbuch.net-Wurzelverzeichnis>/_trash`** der Dateiablage; die
 Aktion ist mit **Strg+Z** rückgängig zu machen. Das ist der
 [eigene Papierkorb von postbuch.net](storage-backends.md#der-postbuchnet-papierkorb),
-nicht der Systempapierkorb von OneDrive oder Nextcloud.
+nicht der Systempapierkorb von OneDrive oder Nextcloud. Ist die alte Datei dort
+nicht mehr vorhanden, meldet postbuch.net das beim Rückgängigmachen und lässt
+die aktuelle Datei an ihrem Platz.
+
+Scheitert der Austausch, etwa weil die Dateiablage nicht erreichbar ist, behält
+das Dokument seine bisherige Datei. Ein neuer Scan bleibt dann liegen und wird
+automatisch erneut übergeben. Wird die Datei desselben Dokuments gerade schon
+ersetzt oder gedreht, weist postbuch.net den zweiten Vorgang mit einer Meldung ab.
 
 Fehlt die Datei in der Dateiablage bereits nachweislich (siehe
 [Wenn eine Datei endgültig fehlt](storage-backends.md#wenn-eine-datei-endgültig-fehlt)),
@@ -385,6 +392,10 @@ der Zahlbetrag und kann nach Abschlag oder Gutschrift abweichen. Bei mehreren
 verschiedenen GiroCodes bleibt es bei der Lesung der KI. Dasselbe gilt für
 **QR-Codes erneut suchen**: Die Suche aktualisiert nur die Liste, nicht den
 Rechnungsblock.
+
+Liest die KI eine IBAN, deren Länge oder Prüfziffer nicht stimmt, bleibt das Feld
+leer. Trage sie dann vom Dokument ab. Eine passende Prüfziffer schließt die
+meisten, aber nicht alle Lesefehler aus.
 
 Wurde ein Dokument vor Einführung dieser Funktion eingelesen, fehlt die QR-Liste
 zunächst. Nutzer mit Schreibrecht sehen dann den Knopf

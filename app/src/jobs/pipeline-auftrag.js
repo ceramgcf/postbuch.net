@@ -13,7 +13,7 @@
 import pool from '../db.js';
 
 /** Pipeline-Input ohne Buffer und ohne flüchtige Steuerfelder. */
-function eingangOhnePuffer(input) {
+export function eingangOhnePuffer(input) {
   const { pdfBuffer, preclaimedInFlight, _zurueckstellbar, _letzterVersuch, ...rest } = input || {};
   return rest;
 }

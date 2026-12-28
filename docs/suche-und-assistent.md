@@ -273,7 +273,8 @@ Admin kann fremde Chatlisten und -inhalte nicht einsehen. Lediglich das Löschen
 fremder Chats ist dem Admin vorbehalten.
 
 Eine laufende Antwort lässt sich mit dem ![Stopp-Symbol](icons/square.svg)
-Stopp-Knopf abbrechen. Bereits ausgeführte additive Aktionen bleiben dann
+Stopp-Knopf abbrechen. Danach beginnt der Assistent keine weitere Aktion, und
+du kannst sofort die nächste Frage stellen. Bereits ausgeführte additive Aktionen bleiben dann
 bestehen und sind über Rückgängig zurücknehmbar.
 
 ## Was wähle ich wann?

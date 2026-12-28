@@ -7,12 +7,14 @@
  *   _settings.llm_providers            → Liste, NICHT geheim (das UI muss listen können)
  *   _settings.llm_provider_key_<id>    → geheim, ein Eintrag pro Provider
  *
- * Rückwärtskompatibilität ohne Datenmigration: die vier Bestands-Provider sind
+ * Rückwärtskompatibilität ohne Datenmigration: vier Bestands-Provider sind
  * als reguläre Einträge mit reservierten IDs vorgeseedet, deren IDs identisch
  * zu ihren früheren Typnamen sind (anthropic, openai, bedrock, subscription).
  * Damit gilt: llm_model_leicht = 'claude-haiku-4-5' → providerFromModel →
  * 'anthropic' → ist eine gültige providerId. Ihre Keys liegen weiterhin unter
  * llm_anthropic_key / llm_openai_key / llm_bedrock_key / llm_claude_oauth_token.
+ * Mistral ist ebenfalls eingebaut, hat aber keinen Altschlüssel: sein Key liegt
+ * wie bei selbst angelegten Providern unter llm_provider_key_mistral.
  */
 
 // ── Capabilities ─────────────────────────────────────────────────────────────
@@ -233,7 +235,10 @@ function normalizeCaps(typ, caps) {
 // Reservierte IDs. Sie können im UI bearbeitet (Label, Caps, baseUrl), aber
 // nicht gelöscht oder umbenannt werden — sonst zeigen bestehende
 // llm_model_*-Werte ins Leere.
-export const BUILTIN_PROVIDER_IDS = ['anthropic', 'openai', 'bedrock', 'subscription', 'eingebaut', 'lokal'];
+export const BUILTIN_PROVIDER_IDS = ['anthropic', 'openai', 'mistral', 'bedrock', 'subscription', 'eingebaut', 'lokal'];
+
+/** Eingebauter Provider für Mistral AI (EU-Endpunkt). */
+export const MISTRAL_ID = 'mistral';
 
 /**
  * Der eingebaute Embedding-Dienst (Compose-Dienst `embedding`, Verzeichnis
@@ -256,7 +261,7 @@ export const EINGEBAUT_ID = 'eingebaut';
 export const LOKAL_ID = 'lokal';
 /** Kontextfenster, solange der Agent noch keinen Wert gemeldet hat (kleinste Stufe). */
 export const LOKAL_KONTEXT_STANDARD = 32768;
-/** Modellname, unter dem llama.cpp das Modell anbietet (`--alias` in docker-compose.yml). */
+/** Modellname, unter dem llama.cpp jedes lokale Modell anbietet (`--alias` in docker-compose.yml). */
 export const LOKAL_MODELL = 'gemma';
 
 /**
@@ -265,11 +270,12 @@ export const LOKAL_MODELL = 'gemma';
  * wirklich läuft: dessen Anzeigename aus lokal-modelle.kv (z. B. „Gemma 4 12B“),
  * vom Abgleich in `_settings.lokalki_provider.modellAnzeige` abgelegt. Andere
  * Modellnamen kommen unverändert zurück; mit `providerId` nur für die lokale KI.
+ * Ist das Modell nicht bekannt, steht „Lokales Modell“ da, nie der Alias.
  */
 export function modellAnzeigename(model, settings, providerId = LOKAL_ID) {
   if (model !== LOKAL_MODELL || providerId !== LOKAL_ID) return model;
   const name = settings?.lokalki_provider?.modellAnzeige;
-  return typeof name === 'string' && name ? name : model;
+  return typeof name === 'string' && name ? name : 'Lokales Modell';
 }
 
 const BUILTINS = {
@@ -284,6 +290,19 @@ const BUILTINS = {
     // Der Adapter prüft Modell, Dialekt und api.openai.com zusätzlich. Diese
     // Capability erlaubt nur den stabilen Cache-Mode-Prefix des Built-ins.
     capsOverride: { pdf: true, vision: true, tools: true, streaming: true, promptCache: true, embeddings: true },
+    brauchtSchluessel: true,
+  },
+  // EU-Endpunkt als Vorgabe: Inferenz nur in EU/EFTA-Rechenzentren, laut
+  // Mistral 10 % Aufpreis; global wäre https://api.mistral.ai/v1.
+  // pdf bewusst false: Mistrals `document_url`-Block ist OCR vor dem LLM, im
+  // Chat nur per öffentlicher URL oder Files-API dokumentiert, und die
+  // Files-API gibt es am EU-Endpunkt nicht. Stattdessen sehen die
+  // Bildmodelle (Mistral 5, Small, Medium, Large, Ministral) die gerasterten Seiten.
+  [MISTRAL_ID]: {
+    id: MISTRAL_ID, typ: 'openai-compatible', label: 'Mistral AI', dialekt: 'mistral',
+    baseUrl: 'https://api.eu.mistral.ai/v1', legacyKeySetting: null,
+    capsOverride: { pdf: false, vision: true, tools: true, streaming: true, promptCache: true, embeddings: true },
+    brauchtSchluessel: true,
   },
   bedrock: {
     id: 'bedrock', typ: 'bedrock', label: 'AWS Bedrock',
@@ -308,6 +327,41 @@ const BUILTINS = {
   },
 };
 
+/**
+ * Läuft dieser Provider nur mit API-Key? Bei den Cloud-Anbietern ja; ein
+ * selbst eingetragenes OpenAI-kompatibles Ziel (Ollama, LM Studio, …) kommt
+ * meist ohne aus.
+ */
+export function brauchtSchluessel(provider) {
+  if (!provider) return false;
+  return provider.typ !== 'openai-compatible' || BUILTINS[provider.id]?.brauchtSchluessel === true;
+}
+
+/** Fehlt der nötige API-Key? (`sk-...` ist der Platzhalter aus alten .env-Vorlagen.) */
+export function schluesselFehlt(provider) {
+  return brauchtSchluessel(provider) && (!provider.apiKey || provider.apiKey === 'sk-...');
+}
+
+/** Zeigt die Basis-URL auf Mistral selbst (global oder regional)? */
+function istMistralAdresse(baseUrl) {
+  try {
+    return /(^|\.)mistral\.ai$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wer Mistral schon als eigenen Provider angelegt hat, soll keine zweite,
+ * leere Mistral-Zeile bekommen. Der Built-in bleibt dort verborgen, solange er
+ * weder einen gespeicherten Eintrag noch einen Key hat.
+ */
+function mistralVerborgen(settings, konfiguriert) {
+  if (settings[keySettingFor(MISTRAL_ID)]) return false;
+  if (konfiguriert.some((p) => p?.id === MISTRAL_ID)) return false;
+  return konfiguriert.some((p) => istMistralAdresse(p?.baseUrl));
+}
+
 /** Fester Eintrag des eingebauten Embedding-Dienstes (siehe EINGEBAUT_ID). */
 function eingebautEintrag() {
   const b = BUILTINS[EINGEBAUT_ID];
@@ -326,6 +380,7 @@ function lokalEintrag(settings) {
     id: b.id, typ: b.typ, label: b.label, baseUrl: b.baseUrl, dialekt: 'openai',
     aktiv: stand.aktiv === true, caps: { ...b.capsOverride }, builtin: true,
     kontextTokens: normalizeKontextTokens(stand.kontextTokens) ?? LOKAL_KONTEXT_STANDARD,
+    denkart: stand.denkart === 'stufe' ? 'stufe' : 'schalter',
     fest: true, erlaubtPrivateZiele: true,
   };
 }
@@ -336,9 +391,9 @@ function lokalEintrag(settings) {
 // näher am Standard als Ollama, das `format` und `max_tokens` will. Deshalb
 // kein eigener Adaptertyp, nur ein eigenes Preset + Dialekt-Flag.
 export const PROVIDER_PRESETS = [
-  // Kein "OpenAI"-Preset: der eingebaute Provider (fixe ID `openai`, siehe
-  // BUILTINS oben) deckt genau diesen Endpunkt bereits vollständig ab,
-  // inklusive der speziellen capsOverride. Ein zweiter, per "Hinzufügen"
+  // Kein "OpenAI"- und kein "Mistral"-Preset: die eingebauten Provider (fixe
+  // IDs `openai` und `mistral`, siehe BUILTINS oben) decken genau diese
+  // Endpunkte bereits vollständig ab, inklusive der speziellen capsOverride. Ein zweiter, per "Hinzufügen"
   // angelegter Provider mit derselben Basis-URL bekäme nur die schwachen
   // Fallback-Caps von 'openai-compatible' (kein PDF/Vision/Cache) und würde
   // im UI wie ein funktionsgleiches Duplikat aussehen, ohne es zu sein.
@@ -352,14 +407,6 @@ export const PROVIDER_PRESETS = [
   // geprüft hat, dass sein LM-Studio-Modell Bilder tatsächlich entgegennimmt.
   { key: 'lmstudio',   label: 'LM Studio',     typ: 'openai-compatible', baseUrl: 'http://host.docker.internal:1234/v1', dialekt: 'lmstudio',
     caps: { pdf: false, vision: false, tools: true, streaming: true, promptCache: false, embeddings: true }, kostenNull: true },
-  // Mistral: EU-Endpunkt als Vorgabe (Inferenz nur in EU/EFTA-Rechenzentren,
-  // laut Mistral 10 % Aufpreis; global wäre https://api.mistral.ai/v1).
-  // pdf bewusst false: Mistrals `document_url`-Block ist OCR vor dem LLM, im
-  // Chat nur per öffentlicher URL oder Files-API dokumentiert, und die
-  // Files-API fällt nicht unter Zero Data Retention. Stattdessen sehen die
-  // Vision-Modelle (Small, Medium, Large, Ministral) die gerasterten Seiten.
-  { key: 'mistral',    label: 'Mistral AI',    typ: 'openai-compatible', baseUrl: 'https://api.eu.mistral.ai/v1',    dialekt: 'mistral',
-    caps: { pdf: false, vision: true, tools: true, streaming: true, promptCache: true, embeddings: true } },
   { key: 'openrouter', label: 'OpenRouter',    typ: 'openai-compatible', baseUrl: 'https://openrouter.ai/api/v1',     dialekt: 'openai' },
   { key: 'custom',     label: 'Benutzerdefiniert', typ: 'openai-compatible', baseUrl: '',                             dialekt: 'openai' },
 ];
@@ -386,6 +433,7 @@ export function listProviders(settings) {
 
   for (const id of BUILTIN_PROVIDER_IDS) {
     const b = BUILTINS[id];
+    if (id === MISTRAL_ID && mistralVerborgen(s, konfiguriert)) continue;
     if (b.fest) {
       byId.set(id, id === LOKAL_ID ? lokalEintrag(s) : eingebautEintrag());
       continue;
@@ -395,7 +443,7 @@ export function listProviders(settings) {
       typ: b.typ,
       label: b.label,
       baseUrl: b.baseUrl,
-      dialekt: b.typ === 'openai-compatible' ? 'openai' : b.typ,
+      dialekt: b.dialekt || (b.typ === 'openai-compatible' ? 'openai' : b.typ),
       aktiv: true,
       caps: b.capsOverride ? { ...b.capsOverride } : defaultCapsForType(b.typ),
       builtin: true,

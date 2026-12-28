@@ -96,20 +96,20 @@ const STEP_TEMPLATES = {
   'doc-process': {
     10: [
       'Upload in die Ablage', 'Download aus der Ablage', 'KI-Analyse', 'Duplikaterkennung',
-      'Duplikat-Handling', 'Ablage-Sortierung', 'Benachrichtigung', 'PDF rotieren',
-      'Datenbank', 'Embedding',
+      'Duplikat-Handling', 'Ablage-Sortierung', 'PDF rotieren', 'Datenbank',
+      'Benachrichtigung', 'Embedding',
     ],
     11: [
       'Scan & OCR', 'Upload in die Ablage', 'Download aus der Ablage', 'KI-Analyse', 'Duplikaterkennung',
-      'Duplikat-Handling', 'Ablage-Sortierung', 'Benachrichtigung', 'PDF rotieren',
-      'Datenbank', 'Embedding',
+      'Duplikat-Handling', 'Ablage-Sortierung', 'PDF rotieren', 'Datenbank',
+      'Benachrichtigung', 'Embedding',
     ],
   },
   scan: ['Scanner liest ein', 'Texterkennung'],
   'doc-reprocess': [
     'Upload in die Ablage', 'Download aus der Ablage', 'KI-Analyse', 'Duplikaterkennung',
-    'Duplikat-Handling', 'Ablage-Sortierung', 'Benachrichtigung', 'PDF rotieren',
-    'Datenbank', 'Embedding',
+    'Duplikat-Handling', 'Ablage-Sortierung', 'PDF rotieren', 'Datenbank',
+    'Benachrichtigung', 'Embedding',
   ],
 };
 

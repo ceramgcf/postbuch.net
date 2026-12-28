@@ -34,6 +34,10 @@ export const TIMEOUT_COMPLETION_MS = 180_000;  // Eigentliche LLM-Aufrufe
 // gelesene, lange Rechnung oder eine nachgedachte Kürzungszerlegung braucht
 // ohne Streaming deutlich länger als ein kurzer Aufruf.
 export const TIMEOUT_COMPLETION_LANG_MS = 900_000;
+// Eingebaute lokale KI: Auf einer 12-GB-Karte dauerte ein einzelner Aufruf bis
+// zu 12 Minuten; ein parallel genutzter Desktop oder reiner Prozessorbetrieb
+// verlängern das um ein Mehrfaches. Endloses Denken stoppt das Denkbudget.
+export const TIMEOUT_LOKALE_KI_MS = 2_700_000;
 // Datei-Transfer (Up-/Download, Listings). Das AbortSignal gilt für den ganzen
 // Request inklusive Body-Streaming — 10 s wären für ein PDF über eine langsame
 // Leitung sofort ein Abbruch.
@@ -50,10 +54,12 @@ export const MAX_LISTING_BYTES = 64 * 1024 * 1024;
 
 /** Fehler mit Zusatzinformation, ob das Ziel im privaten Bereich lag. */
 export class NetGuardError extends Error {
-  constructor(message, { zielIstPrivat = false } = {}) {
+  constructor(message, { zielIstPrivat = false, keineVerbindung = false, status = null } = {}) {
     super(message);
     this.name = 'NetGuardError';
     this.zielIstPrivat = zielIstPrivat;
+    this.keineVerbindung = keineVerbindung;
+    this.status = status;
   }
 }
 
@@ -63,8 +69,46 @@ function ipv4Parts(ip) {
   return ip.split('.').map(Number);
 }
 
+/**
+ * Zerlegt eine IPv6-Adresse in ihre acht 16-Bit-Gruppen, unabhängig von der
+ * Schreibweise (`::`, führende Nullen, gepunktetes Ende, Zonen-Index).
+ * @returns {number[]|null}
+ */
+function ipv6Gruppen(ip) {
+  let s = String(ip).toLowerCase().split('%')[0];
+  if (!net.isIPv6(s)) return null;
+  const v4 = s.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number);
+    s = s.slice(0, v4.index) + ((a << 8) | b).toString(16) + ':' + ((c << 8) | d).toString(16);
+  }
+  const teile = (t) => (t ? t.split(':').map((g) => parseInt(g, 16)) : []);
+  const [kopf, ende] = s.split('::');
+  if (ende === undefined) return teile(kopf);
+  const vorn = teile(kopf);
+  const hinten = teile(ende);
+  return [...vorn, ...new Array(8 - vorn.length - hinten.length).fill(0), ...hinten];
+}
+
+/**
+ * IPv4-Adresse, die in einer IPv6-Adresse steckt und über sie erreicht wird:
+ * IPv4-mapped, NAT64, IPv4-kompatibel und 6to4. Sonst null.
+ */
+function eingebetteteIPv4(g) {
+  const alsV4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  const nullBis = (n) => g.slice(0, n).every((x) => x === 0);
+  if (nullBis(5) && g[5] === 0xffff) return alsV4(g[6], g[7]);                       // ::ffff:0:0/96
+  if (nullBis(4) && g[4] === 0xffff && g[5] === 0) return alsV4(g[6], g[7]);         // ::ffff:0:0:0/96
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) {
+    return alsV4(g[6], g[7]);                                                        // 64:ff9b::/96
+  }
+  if (nullBis(6) && (g[6] !== 0 || g[7] > 1)) return alsV4(g[6], g[7]);              // ::a.b.c.d
+  if (g[0] === 0x2002) return alsV4(g[1], g[2]);                                     // 2002::/16
+  return null;
+}
+
 /** Immer verboten, unabhängig von allowPrivate. */
-function istImmerVerboten(ip) {
+export function istImmerVerboten(ip) {
   if (net.isIPv4(ip)) {
     const [a, b] = ipv4Parts(ip);
     if (a === 169 && b === 254) return 'Link-Local/Cloud-Metadaten (169.254.0.0/16)';
@@ -73,35 +117,35 @@ function istImmerVerboten(ip) {
     if (a >= 224) return 'Multicast/reserviert (224.0.0.0/4, 240.0.0.0/4)';
     return null;
   }
-  const low = ip.toLowerCase();
-  // IPv4-mapped IPv6 (::ffff:169.254.x.x) über den v4-Pfad prüfen.
-  const mapped = low.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return istImmerVerboten(mapped[1]);
-  if (low === '::') return 'Nicht spezifiziert (::)';
-  if (low.startsWith('fe8') || low.startsWith('fe9') || low.startsWith('fea') || low.startsWith('feb')) {
-    return 'IPv6 Link-Local (fe80::/10)';
-  }
-  if (low.startsWith('ff')) return 'IPv6 Multicast (ff00::/8)';
+  const g = ipv6Gruppen(ip);
+  if (!g) return null;
+  const v4 = eingebetteteIPv4(g);
+  if (v4) return istImmerVerboten(v4);
+  if (g.every((x) => x === 0)) return 'Nicht spezifiziert (::)';
+  if ((g[0] & 0xffc0) === 0xfe80) return 'IPv6 Link-Local (fe80::/10)';
+  if ((g[0] & 0xff00) === 0xff00) return 'IPv6 Multicast (ff00::/8)';
   return null;
 }
 
 /** Privat im Sinne von „nur mit Opt-in erlaubt". */
 export function istPrivateAdresse(ip) {
   if (net.isIPv4(ip)) {
-    const [a, b] = ipv4Parts(ip);
+    const [a, b, c] = ipv4Parts(ip);
     if (a === 10) return true;
     if (a === 127) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 192 && b === 0) return true;      // 192.0.0.0/24 IETF-Protokollzuweisungen
+    if (a === 192 && b === 0 && c === 0) return true;  // 192.0.0.0/24 IETF-Protokollzuweisungen
     return false;
   }
-  const low = ip.toLowerCase();
-  const mapped = low.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return istPrivateAdresse(mapped[1]);
-  if (low === '::1') return true;
-  if (low.startsWith('fc') || low.startsWith('fd')) return true;  // ULA fc00::/7
-  return false;
+  const g = ipv6Gruppen(ip);
+  if (!g) return false;
+  const v4 = eingebetteteIPv4(g);
+  if (v4) return istPrivateAdresse(v4);
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true;  // ::1
+  if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true;     // 64:ff9b:1::/48 lokales NAT64
+  if ((g[0] & 0xffc0) === 0xfec0) return true;                         // fec0::/10 Site-Local
+  return (g[0] & 0xfe00) === 0xfc00;                                   // ULA fc00::/7
 }
 
 // ── URL-Prüfung ──────────────────────────────────────────────────────────────
@@ -145,7 +189,7 @@ export async function assertSafeOutboundUrl(rawUrl, {
     try {
       addresses = await dns.lookup(hostname, { all: true, verbatim: true });
     } catch (err) {
-      throw new NetGuardError(`DNS-Auflösung für "${hostname}" fehlgeschlagen: ${err.message}`);
+      throw new NetGuardError(`DNS-Auflösung für "${hostname}" fehlgeschlagen: ${err.message}`, { keineVerbindung: true });
     }
   }
   if (!addresses.length) throw new NetGuardError(`Keine IP-Adresse für "${hostname}" gefunden.`);
@@ -195,12 +239,12 @@ function holeDispatcher(url, allowPrivate, addresses, reuse, allowUntrustedTls =
   // undici 8 handelt ein Agent per ALPN sonst auch HTTP/2 aus; das ist für
   // LLM-Streams und WebDAV-Backends ungetestet.
   // headers-/bodyTimeout: undici bricht sonst nach 300 s ohne Antwortkopf ab
-  // („fetch failed“), lange vor TIMEOUT_COMPLETION_LANG_MS. Die eigentliche
+  // („fetch failed“), lange vor den Zeitlimits oben. Die eigentliche
   // Grenze setzt das AbortSignal in guardedFetch.
   const baue = () => new Agent({
     allowH2: false,
-    headersTimeout: TIMEOUT_COMPLETION_LANG_MS,
-    bodyTimeout: TIMEOUT_COMPLETION_LANG_MS,
+    headersTimeout: TIMEOUT_LOKALE_KI_MS,
+    bodyTimeout: TIMEOUT_LOKALE_KI_MS,
     connect: {
       ...(url.protocol === 'https:' && allowUntrustedTls ? { rejectUnauthorized: false } : {}),
       lookup: (_host, options, cb) => {
@@ -317,7 +361,7 @@ export async function guardedFetch(rawUrl, init = {}, opts = {}) {
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new NetGuardError(`Zeitüberschreitung nach ${Math.round(timeoutMs / 1000)}s: ${url.origin}`, { zielIstPrivat });
       }
-      throw new NetGuardError(`Verbindung zu ${url.origin} fehlgeschlagen: ${err.message}`, { zielIstPrivat });
+      throw new NetGuardError(`Verbindung zu ${url.origin} fehlgeschlagen: ${err.message}`, { zielIstPrivat, keineVerbindung: true });
     }
 
     // `redirect: 'manual'` liefert je nach Implementierung entweder die echte

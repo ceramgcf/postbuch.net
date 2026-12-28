@@ -1333,13 +1333,12 @@ CREATE TABLE IF NOT EXISTS postbuch.wiedervorlage (
     aktion text NOT NULL,
     erledigt boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    -- Marker für Wiedervorlage-Push (verhindert Doppelversand am selben Tag).
+    -- Bestandsspalte; Marker der Erinnerungs-Pushes stehen in _push_erinnerung_log.
     push_notified_on date,
     CONSTRAINT wv_ref_xor_ck CHECK ((((postid IS NOT NULL) AND (akteid IS NULL)) OR ((postid IS NULL) AND (akteid IS NOT NULL))))
 );
 
--- Log für gesendete Zahlungs-Erinnerungs-Pushes
--- (verhindert Doppelversand pro Postid+Offset+Tag, ohne FK auf postbuch — Log bleibt auch bei Löschung erhalten).
+-- Bestandstabelle; Marker der Erinnerungs-Pushes stehen in _push_erinnerung_log.
 CREATE TABLE IF NOT EXISTS postbuch._payment_push_log (
     postid        varchar(7) NOT NULL,
     typ           text NOT NULL,
@@ -1350,6 +1349,17 @@ CREATE TABLE IF NOT EXISTS postbuch._payment_push_log (
 );
 CREATE INDEX IF NOT EXISTS idx_payment_push_log_notified_on
     ON postbuch._payment_push_log (notified_on);
+
+-- Tägliche Erinnerungs-Pushes (jobs/reminder-job.js): wer heute für welche
+-- Kategorie schon eine zugestellte Erinnerung bekommen hat. empfaenger ist der
+-- Anmeldename bzw. 'admin'; ohne FK, Einträge werden nach 30 Tagen gelöscht.
+CREATE TABLE IF NOT EXISTS postbuch._push_erinnerung_log (
+    empfaenger    text NOT NULL,
+    kategorie     text NOT NULL,
+    tag           date NOT NULL,
+    gesendet_am   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (empfaenger, kategorie, tag)
+);
 
 -- ══════════════════════════════════════════════════════════════════
 -- INDEXES (IF NOT EXISTS für Idempotenz)
@@ -1835,8 +1845,12 @@ CREATE TABLE IF NOT EXISTS postbuch._scan_retry_queue (
   max_retries       int NOT NULL DEFAULT 10,
   last_error        text,
   status            text NOT NULL DEFAULT 'pending',
+  eingang           jsonb,
   CONSTRAINT scan_retry_status_ck CHECK (status IN ('pending', 'manual_only'))
 );
+-- Pipeline-Input ohne PDF-Buffer (Herkunft, Benutzer-Hinweis, manuelle Angaben),
+-- damit ein späterer Versuch denselben Auftrag ausführt. NULL: gewöhnlicher Scan.
+ALTER TABLE postbuch._scan_retry_queue ADD COLUMN IF NOT EXISTS eingang jsonb;
 
 -- Angenommene Pipeline-Aufträge, die einen Neustart überstehen müssen:
 -- Uploads/Scans, deren PDF erst im lokalen Puffer liegt (puffer_job_id), und
@@ -2212,6 +2226,11 @@ CREATE TABLE IF NOT EXISTS postbuch._storage_migration_items (
     updated_at   timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (run_id, postid)
 );
+
+-- Quelldatei in den _trash der Quelle verschoben (Schritt 6) – Zeitpunkt, sonst
+-- NULL. Ein erneutes Aufräumen erfasst nur die noch liegenden Dateien.
+ALTER TABLE postbuch._storage_migration_items
+  ADD COLUMN IF NOT EXISTS geraeumt_at timestamptz;
 
 -- Resume-Pfad: „alle offenen/fehlerhaften Zeilen dieses Laufs".
 CREATE INDEX IF NOT EXISTS storage_migration_items_idx_run_status

@@ -300,6 +300,10 @@ function cacheSetze(id, pfad) {
   const key = String(id);
   const alt = _idZuPfad.get(key);
   if (alt !== undefined && alt !== pfad) _pfadZuId.delete(alt);
+  // Liegt unter dem Pfad inzwischen ein anderes Objekt, darf die bisherige ID
+  // nicht länger auf ihn zeigen.
+  const vorige = _pfadZuId.get(pfad);
+  if (vorige !== undefined && vorige !== key) _idZuPfad.delete(vorige);
 
   // Map bewahrt Einfügereihenfolge → ältesten Eintrag verdrängen (LRU-nah).
   if (_idZuPfad.size >= CACHE_MAX && !_idZuPfad.has(key)) {
@@ -575,7 +579,7 @@ async function sucheNachIdViaMeta(cfg, fileId) {
   const xml = await readLimitedText(response, MAX_LISTING_BYTES);
   const doc = parser.parse(xml);
   const resp = alsArray(doc?.multistatus?.response)[0];
-  const roh = String(props200(resp || {})['meta-path-for-user'] || '').replace(/^\/+/, '');
+  const roh = xmlText(props200(resp || {})['meta-path-for-user'] || '').replace(/^\/+/, '');
   if (!roh) return null;
   const [eintrag] = await propfind(cfg, pfadZuUrl(cfg, roh), 0);
   return eintrag || null;
@@ -663,8 +667,17 @@ async function pfadVonId(cfg, fileId, { frisch = false } = {}) {
   if (!frisch) {
     const gecacht = cacheHolePfad(id);
     if (gecacht !== undefined) {
-      pfadZuUrl(cfg, gecacht);
-      return gecacht;
+      // Unter dem gemerkten Pfad kann inzwischen eine andere Datei liegen, wenn
+      // jemand direkt in der Cloud umbenannt oder verschoben hat. Ohne diesen
+      // Abgleich würde die falsche Datei gelesen, überschrieben oder gelöscht.
+      let eintrag = null;
+      try {
+        [eintrag] = await propfind(cfg, pfadZuUrl(cfg, gecacht), 0);
+      } catch (err) {
+        if (!(err instanceof NextcloudError) || err.status !== 404) throw err;
+      }
+      if (eintrag && normalisiereFileId(eintrag.id) === id) return gecacht;
+      cacheVerwerfe(id);
     }
   }
 
@@ -679,10 +692,9 @@ async function pfadVonId(cfg, fileId, { frisch = false } = {}) {
 /**
  * Führt eine pfadbasierte Operation für eine fileid aus.
  *
- * Der Cache kann veraltet sein (der Nutzer hat die Datei in der Nextcloud-Web-UI
- * verschoben). Deshalb: bei 404/409 den Eintrag verwerfen, frisch auflösen und
- * GENAU EINMAL wiederholen. Das ist die vollständige Invalidierungsstrategie —
- * eine TTL braucht es nicht.
+ * pfadVonId() gleicht einen gemerkten Pfad vor der Verwendung mit dem Server ab.
+ * Verschwindet die Datei zwischen Abgleich und Operation (404/409), wird der
+ * Eintrag verworfen, frisch aufgelöst und GENAU EINMAL wiederholt.
  */
 async function withPath(cfg, fileId, fn) {
   const id = assertFileId(fileId, 'withPath');
@@ -1176,12 +1188,15 @@ export async function moveToTrash(fileId, trashName) {
   return move(fileId, trashFolderId, trashName);
 }
 
-/** Löscht eine Datei. Sie landet im Nextcloud-Systempapierkorb des Nutzers. */
+/**
+ * Löscht eine Datei. Sie landet im Nextcloud-Systempapierkorb des Nutzers.
+ * Existiert sie nicht mehr, wirft der Aufruf 404 – wie bei OneDrive.
+ */
 export async function remove(fileId) {
   const cfg = await ladeConfig();
   const id = assertFileId(fileId, 'remove');
   await withPath(cfg, id, async (pfad) => {
-    await dav(cfg, 'DELETE', pfadZuUrl(cfg, pfad), { erlaubt: [404] });
+    await dav(cfg, 'DELETE', pfadZuUrl(cfg, pfad));
   });
   cacheVerwerfe(id);
 }

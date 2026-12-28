@@ -40,7 +40,7 @@ import { aktuellerSchluesselbund, sidecarAbgleichen } from '../lib/backup-encryp
 import { buildEncryptedFile } from '../lib/backup-crypto.js';
 import { nichtGeheimeSettingKeys } from '../lib/geheime-settings.js';
 import {
-  FAELLIG_KEY, START_VERZOEGERUNG_MS, PRUEF_INTERVALL_MS, istNachzuholen, faelligkeitAusWert,
+  FAELLIG_KEY, START_VERZOEGERUNG_MS, PRUEF_INTERVALL_MS, istNachzuholen, faelligkeitAusWert, ueberfaelligSeit,
 } from './backup-nachholen.js';
 import { stackProfilSichern } from '../service/stack-profil.js';
 import { systemOrdnerSicherstellen } from '../service/storage-setup.js';
@@ -179,6 +179,11 @@ export async function backupSchluesseldateiAbgleichen() {
 async function faelligkeitLesen() {
   const { rows } = await db.query('SELECT value FROM postbuch._settings WHERE key = $1', [FAELLIG_KEY]);
   return faelligkeitAusWert(rows[0]?.value);
+}
+
+/** Seit wann keine automatische Sicherung gelungen ist (null = alles im Plan). */
+export async function backupUeberfaelligSeit() {
+  return ueberfaelligSeit(await faelligkeitLesen(), new Date());
 }
 
 async function faelligkeitSetzen(datum) {
@@ -479,15 +484,19 @@ async function applyRetention(folderId) {
     const keep = retentionKeepIds(binaryBackups);
 
     // Nicht-behaltene löschen (Binary + korrespondierender SQL-Dump)
+    // Eine inzwischen von Hand entfernte Datei gilt als gelöscht.
+    const loesche = (id) => storage.remove(id).catch((err) => {
+      if (err?.status !== 404) throw err;
+    });
     const toDelete = binaryBackups.filter(b => !keep.has(b.id));
     for (const b of toDelete) {
-      await storage.remove(b.id);
+      await loesche(b.id);
       console.log(`[backup] Retention: ${b.name} gelöscht`);
 
       const sqlBase = b.name.replace('.pgdump.gz', '');
       const sqlFile = sqlByBase.get(sqlBase);
       if (sqlFile) {
-        await storage.remove(sqlFile.id);
+        await loesche(sqlFile.id);
         console.log(`[backup] Retention: ${sqlFile.name} gelöscht`);
       }
 

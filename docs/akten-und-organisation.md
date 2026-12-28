@@ -118,7 +118,8 @@ Akte selbst.
 ![Löschen-Symbol](icons/trash-2.svg) **Akte löschen** entfernt nur die Akte und
 ihre Zuordnungen – die enthaltenen Dokumente bleiben vollständig erhalten und
 sind über ihre Postnummer weiter auffindbar. Wie jede schreibende Aktion lässt
-sich das Löschen über **Strg+Z** rückgängig machen.
+sich das Löschen über **Strg+Z** rückgängig machen; die Wiedervorlagen der Akte
+kommen dabei mit zurück.
 
 ### Der Assistent kann das auch
 
@@ -252,13 +253,13 @@ bekommen möchte (Standard 9 Uhr) und ob er sie überhaupt will.
 
 Zwei unabhängige Erinnerungsarten:
 
-| Art                      | Wann                                                                                                       |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| **Wiedervorlagen**       | Am Fälligkeitstag selbst, für alle noch nicht erledigten                                                   |
-| **Zahlungsfälligkeiten** | Einige Tage vor dem Fälligkeitsdatum einer offenen Rechnung – der Vorlauf ist einstellbar, Standard 3 Tage |
+| Art                      | Wann                                                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| **Wiedervorlagen**       | Ab dem Fälligkeitstag jeden Tag, bis sie erledigt oder verschoben sind                                             |
+| **Zahlungsfälligkeiten** | Ab einigen Tagen vor der Fälligkeit jeden Tag, bis die Rechnung bezahlt ist – Vorlauf einstellbar, Standard 3 Tage |
 
-Jede Erinnerung wird höchstens einmal pro Tag und Vorgang verschickt. Details in
-[Benachrichtigungen](benachrichtigungen.md).
+Je Art kommt höchstens eine Erinnerung pro Tag, die alle Vorgänge zusammenfasst.
+Details in [Benachrichtigungen](benachrichtigungen.md).
 
 ---
 

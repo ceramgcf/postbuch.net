@@ -16,11 +16,8 @@
  */
 
 import { query } from '../db.js';
+import { heuteISO, heutePlusTageISO } from '../lib/datum.js';
 import { offenerBetragSql, istErsetztSql } from '../lib/rechnungs-filter.js';
-
-function todayISO() {
-  return new Date().toISOString().split('T')[0];
-}
 
 /**
  * Fällige/anstehende Wiedervorlagen bis zu einem Stichtag.
@@ -30,7 +27,7 @@ function todayISO() {
  * @param {boolean} [opts.includeErledigt]  - erledigte WV mit einschließen (Default false).
  * @returns {Promise<Array<{wv_id, postid, akteid, faellig_am, aktion, erledigt, betreff, ref}>>}
  */
-export async function listWiedervorlagen({ bis = todayISO(), includeErledigt = false } = {}) {
+export async function listWiedervorlagen({ bis = heuteISO(), includeErledigt = false } = {}) {
   const result = await query(
     `SELECT w.wv_id,
             w.postid,
@@ -70,11 +67,7 @@ export async function listWiedervorlagen({ bis = todayISO(), includeErledigt = f
  */
 export async function listFaelligkeiten({ bis = null, includeBezahlt = false } = {}) {
   // Default-Stichtag: heute + 30 Tage.
-  const bisDate = bis || (() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0];
-  })();
+  const bisDate = bis || heutePlusTageISO(30);
 
   const result = await query(
     `WITH cand AS (

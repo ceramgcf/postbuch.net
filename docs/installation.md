@@ -71,8 +71,9 @@ Das Skript
    („SVM Mode“ bei AMD, „Intel Virtualization Technology“ bzw. „VT-x“ bei Intel),
 2. fragt, ob andere Geräte über das [Heimnetz](#zugriff-aus-dem-heimnetz-unter-windows)
    auf postbuch.net zugreifen dürfen. Enter übernimmt **Ja**,
-3. installiert WSL bei Bedarf aus den Releases von Microsoft auf GitHub und prüft
-   dabei Prüfsumme und Signatur des Pakets,
+3. installiert WSL bei Bedarf aus den Releases von Microsoft auf GitHub (rund
+   350 MB, mit Fortschrittsanzeige) und prüft dabei Prüfsumme und Signatur des
+   Pakets,
 4. schaltet bei Bedarf die Windows-Funktion „VM-Plattform“ ein. Danach muss
    Windows einmal neu starten. Danach führst du denselben Befehl erneut aus,
 5. bereitet das gespiegelte WSL-Netz vor und legt die Instanz
@@ -325,7 +326,11 @@ Reihenfolge:
   und die [CUDA-EULA](https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html).
   Tippe einmalig `ja`, wenn du CUDA auf diesem Rechner nutzen willst. Der
   Installer richtet bei Bedarf gleich das NVIDIA Container Toolkit ein (mit
-  `apt`). Mit nutzbarer Karte wählt er die [Betriebsstufe](ki-provider.md#eingebaute-lokale-ki).
+  `apt`). Mit nutzbarer Karte wählt er die [Betriebsstufe](ki-provider.md#betrieb-nach-grafikkarte).
+  Ab 12 GB Grafikspeicher fragt er außerdem nach dem
+  [Modell](ki-provider.md#welches-lokale-modell): **Glimmer 1.5** (gute
+  Leseleistung, aber langsam; Standard) oder **Gemma 4 12B** (schnell, aber nur
+  Basisleistung). Wechseln geht später jederzeit.
   Ohne Zustimmung oder ohne Toolkit zählt die Karte nicht mehr; der Installer
   prüft dann neu, ob es ohne sie reicht. Reicht es nicht, geht es zurück zur
   Betriebsart, mit Hinweis auf den Grund. Wählst du dort wieder „Komplett
@@ -354,14 +359,15 @@ Installation zu verwerfen und neu zu beginnen. Ein gewählter Ablageordner
 bleibt dabei stehen.
 
 Das Modell lädt der Host-Agent nach dem Start im Hintergrund, Fortschritt
-unter [Einstellungen → Stack](betrieb-troubleshooting.md#der-stack). Der
+unter [Einstellungen → KI → Lokale KI](ki-provider.md#eingebaute-lokale-ki). Der
 Installer richtet den Host-Agenten immer ein; scheitert das, bleibt nur die
 Ablage lokal und die KI wählst du im Assistenten. Bis das Modell bereit ist,
 warten neue Dokumente in der Warteschlange.
 
-Später kannst du CUDA über **NVIDIA-Grafikkarte einrichten** im Installer
-freigeben. Schalte danach die lokale KI unter **Einstellungen → Stack** ein.
-Läuft sie bereits, schalte sie dort kurz aus und wieder ein.
+Hast du die NVIDIA-Bedingungen abgelehnt, kannst du das jederzeit nachholen:
+Führe den Installationsbefehl erneut aus (unter Windows dann **Installation
+verwalten**) und wähle **NVIDIA-Grafikkarte einrichten**. Schalte danach die lokale KI unter **Einstellungen → KI → Lokale KI** ein.
+Läuft sie bereits, schalte sie unter **Einstellungen → Stack** kurz aus und wieder ein.
 
 #### Vorhandene Ablage weiterverwenden
 
@@ -386,7 +392,7 @@ räumst du bei Bedarf selbst auf.
 
 Beide Entscheidungen lassen sich später ohne Neuinstallation ändern: der
 Ablageordner unter `Einstellungen → Dateiablage` → **Ordner ändern**, die KI
-unter `Einstellungen → KI` und der Dienst unter `Einstellungen → Stack`.
+samt lokalem Modell unter `Einstellungen → KI`.
 
 #### Betriebsart einer laufenden Instanz wechseln
 
@@ -402,9 +408,9 @@ ohne Datenverlust:
   startet postbuch.net kurz neu. Danach zieht
   der Assistent die Dokumente aus OneDrive bzw. Nextcloud dorthin um. Bei einer
   noch nicht eingerichteten Instanz bietet der Einrichtungsassistent denselben
-  Weg im Schritt **Dateiablage**. Die lokale KI schaltest du
-  unter `Einstellungen → Stack` ein und ordnest sie unter `Einstellungen → KI`
-  den Modellklassen zu.
+  Weg im Schritt **Dateiablage**. Die lokale KI richtest du
+  unter `Einstellungen → KI` in der Karte **Lokale KI** ein und ordnest sie
+  darunter den Modellklassen zu.
 - **Von „Komplett lokal“ zu „Klassisch“:** Unter `Einstellungen →
   Dateiablage` OneDrive oder den WebDAV-Speicher verbinden und mit
   **Umziehen** die Dokumente aus dem Ordner dorthin kopieren. Der Ordner bleibt

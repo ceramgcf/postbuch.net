@@ -30,7 +30,7 @@ export function kannDateienTeilen() {
 }
 
 // Dateiname aus Content-Disposition, falls der Aufrufer keinen kennt.
-function dateinameAusAntwort(res) {
+export function dateinameAusAntwort(res) {
   const cd = res.headers.get('content-disposition') || '';
   const utf8 = cd.match(/filename\*=UTF-8''([^;]+)/i);
   if (utf8) {

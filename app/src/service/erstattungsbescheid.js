@@ -25,6 +25,7 @@ import { uiLog } from '../log.js';
 import { appLog } from '../app-log.js';
 import { sendPushToAllUsers } from '../lib/webpush.js';
 import { toDate, toNumeric } from '../lib/coerce.js';
+import { formatDatum, formatEuro } from '../lib/datum.js';
 import { gleichePersonAb } from '../lib/personen-abgleich.js';
 import { bewertePeriodenNachBescheid, setzeBescheidwirkungZurueck, sperreZuordnungFuerBescheid, sperrePeriodenFuerBescheid } from './periodenabschluss.js';
 import { sperreBescheidzuordnung } from './perioden-sperre.js';
@@ -82,14 +83,22 @@ export function validateEbData(ebData) {
  * Matched EB-Einzelpositionen gegen eingereichte Arztrechnungen.
  * Repliziert die n8n-Code-Node "MatchToInvoices".
  *
+ * Eine Rechnung, die jünger ist als der Bescheid (`ebData.bescheiddatum`), kann
+ * dort nicht abgerechnet sein und ist kein Kandidat. Fehlt eines der beiden
+ * Daten, entscheidet das Datum nicht mit.
+ *
+ * `ausgeschlossen(positionsIndex, rechnung)` nimmt einzelne Paare aus der Wahl,
+ * bevor zugeordnet wird; die Position kann dann eine andere Rechnung treffen.
+ *
  * `protokollieren: false` unterdrückt die Warnungen (Vorschläge beim Lesen).
  *
  * Liefert nur die Zuordnung Position → Rechnung. Welche Abrechnungsperioden
  * daraus abgeschlossen werden, entscheidet allein `service/periodenabschluss.js`
  * anhand der gespeicherten Zuordnungen.
  */
-export function matchToInvoices(ebData, submittedInvoices, postid, { protokollieren = true } = {}) {
+export function matchToInvoices(ebData, submittedInvoices, postid, { protokollieren = true, ausgeschlossen = null } = {}) {
   const eps = ebData.einzelpositionen || [];
+  const bescheiddatum = toDate(ebData.bescheiddatum);
   const matchResults = [];
   const usedInvoices = new Set();
 
@@ -103,11 +112,14 @@ export function matchToInvoices(ebData, submittedInvoices, postid, { protokollie
     // Null-Euro-Rechnung als Treffer gelten.
     const epBetrag = toNumeric(ep.rechnungsbetrag);
 
-    // Kandidaten: gleiche Person, ähnlicher Betrag, noch nicht zugeordnet
+    // Kandidaten: gleiche Person, ähnlicher Betrag, noch nicht zugeordnet,
+    // Rechnungsdatum nicht nach dem Bescheiddatum (beide als YYYY-MM-DD)
     const candidates = epBetrag == null ? [] : submittedInvoices.filter(inv =>
       !usedInvoices.has(inv.postid) &&
       inv.behandelte_person === person &&
-      Math.abs(toNumeric(inv.gesamtbetrag) - epBetrag) < 0.01
+      Math.abs(toNumeric(inv.gesamtbetrag) - epBetrag) < 0.01 &&
+      !(bescheiddatum && toDate(inv.rechnungsdatum) > bescheiddatum) &&
+      !ausgeschlossen?.(i, inv)
     );
     if (epBetrag == null && protokollieren) {
       console.warn(`[eb] ${postid}: Rechnungsbetrag der Position ${i + 1} unlesbar (${JSON.stringify(ep.rechnungsbetrag)}) — keine Zuordnung möglich`);
@@ -369,10 +381,10 @@ export async function processErstattungsbescheid(postid, korrekturAnweisung = ''
     // Push-Benachrichtigung (fire-and-forget) — Kategorie: neues Dokument
     sendPushToAllUsers({
       title: '✅ Erstattungsbescheid verarbeitet',
-      body: `${postid} · ${ebData.kostentraeger || ''}: ${ebData.erstattungsbetrag ? ebData.erstattungsbetrag + '€' : ''}`
+      body: `${postid} · ${ebData.kostentraeger || ''}: ${formatEuro(ebData.erstattungsbetrag)}`
         + (vorschlagHinweis ? ` · ${vorschlagHinweis}` : ''),
       tag: `eb-${postid}`,
-      url: (settings?.app_host || '').replace(/\/$/, '') + `/postbuch/${postid}` || `/postbuch/${postid}`,
+      url: (settings?.app_host || '').replace(/\/$/, '') + `/postbuch/${postid}`,
       requireInteraction: false,
     }, { category: 'new_doc' }).catch((e) => console.warn('[erstattungsbescheid] Push-Fehler:', e.message));
 
@@ -438,6 +450,13 @@ async function ordneBescheidZu(client, {
                              ELSE a.abrechnungsperiode_beihilfe END
      WHERE (ab.status = 'SUBMITTED'
             OR (ab.status = 'COMPLETED' AND ab.eb_postid = $3))
+       AND NOT EXISTS (
+         SELECT 1 FROM postbuch.erstattungsbescheid_einzelposition x
+           JOIN postbuch.erstattungsbescheid xe ON xe.postid = x.postid
+          WHERE x.arz_postid = a.postid AND xe.kostentraeger = $1 AND x.postid <> $3)
+       AND NOT EXISTS (
+         SELECT 1 FROM postbuch.dokument_beziehung b
+          WHERE b.zu_postid = a.postid AND b.art = 'ersetzt')
      ORDER BY a.behandelte_person, a.gesamtbetrag`,
     [kostentraeger, istTier, postid]
   );
@@ -662,8 +681,8 @@ function buildDiscordMessage(postid, ebData, matchResults, periodenBewertung) {
   const kuerzungenCount = matchResults.reduce((sum, m) => sum + (m.kuerzungen?.length || 0), 0);
 
   let msg = `### 📋 Erstattungsbescheid verarbeitet\n`;
-  msg += `**${ebData.kostentraeger}** vom ${ebData.bescheiddatum || '(kein Datum)'}\n`;
-  msg += `Erstattungsbetrag: **${ebData.erstattungsbetrag}€**\n`;
+  msg += `**${ebData.kostentraeger}** vom ${formatDatum(ebData.bescheiddatum) || '(kein Datum)'}\n`;
+  msg += `Erstattungsbetrag: **${formatEuro(ebData.erstattungsbetrag) || '(kein Betrag)'}**\n`;
   msg += `Zuordnung: ${matched}/${total} Positionen zugeordnet\n`;
   msg += `PostID: ${postid}\n`;
 
@@ -671,7 +690,7 @@ function buildDiscordMessage(postid, ebData, matchResults, periodenBewertung) {
     msg += `\n⚠️ **${kuerzungenCount} Kürzung(en)** erkannt!\n`;
     for (const ep of matchResults) {
       for (const k of (ep.kuerzungen || [])) {
-        msg += `• ${k.betrag}€: ${(k.begruendung || '(ohne Begründung)').slice(0, 80)}\n`;
+        msg += `• ${formatEuro(k.betrag) || '(kein Betrag)'}: ${(k.begruendung || '(ohne Begründung)').slice(0, 80)}\n`;
       }
     }
   }
@@ -974,7 +993,8 @@ export async function bewerteBescheideNachEinreichung({ sessionStart, ziele }) {
         await sperrePeriodenFuerBescheid(client, ebPostid, kostentraeger, personenListe);
 
         const kopf = await client.query(
-          `SELECT bescheiddatum >= ($2::timestamptz AT TIME ZONE 'Europe/Berlin')::date AS nach_start
+          `SELECT bescheiddatum,
+                  bescheiddatum >= ($2::timestamptz AT TIME ZONE 'Europe/Berlin')::date AS nach_start
              FROM postbuch.erstattungsbescheid WHERE postid = $1`,
           [ebPostid, sessionStart],
         );
@@ -1018,6 +1038,7 @@ export async function bewerteBescheideNachEinreichung({ sessionStart, ziele }) {
         if (rechnungen.rows.length > 0) {
           const positionen = offen.rows;
           const treffer = matchToInvoices({
+            bescheiddatum: kopf.rows[0].bescheiddatum,
             einzelpositionen: positionen.map((ep) => ({
               behandeltePerson: ep.behandelte_person,
               bezugsdatum: ep.bezugsdatum,

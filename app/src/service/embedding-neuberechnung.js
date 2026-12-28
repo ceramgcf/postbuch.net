@@ -22,10 +22,11 @@ import { query } from '../db.js';
 import { appLog } from '../app-log.js';
 import { regenerateEmbedding, activeSignature, embeddingConfig, embeddingSlot, signatureOf } from '../lib/embedding.js';
 import { EINGEBAUTES_EMBEDDING, eingebautesModell } from '../lib/embedding-eingebaut.js';
+import { modellZustaende, modellHolen } from '../lib/embedding-dienst.js';
 import { schwellenUebernehmen } from '../lib/embedding-schwellen.js';
 import { loadDynamicSettings } from '../config.js';
 import { computeAndSaveAkteEmbedding } from './akten-service.js';
-import { loadHelpSource, getHelpEmbeddingStatus, reconcileHelpCorpus } from './help-corpus.js';
+import { loadHelpSource, getHelpEmbeddingStatus, reconcileHelpCorpus, startHelpEmbeddingJob } from './help-corpus.js';
 import * as tracker from '../jobs/tracker.js';
 
 let laufenderJob = null;
@@ -188,4 +189,45 @@ export async function embeddingSchwellenErgaenzen() {
   appLog('INFO', 'embedding', `${s.generisch ? 'Generische Startwerte' : 'Schwellen'} für ${model} ergänzt: `
     + `Unsinn ${s.unsinnMax}, 100 % ab ${s.voll}${s.generisch ? '' : `, Duplikate ${s.duplikat}`}`);
   return s;
+}
+
+const VORBEREITEN_TAKT_MS = 15 * 1000;
+const VORBEREITEN_FEHLER_MS = 10 * 60 * 1000;
+let vorbereitungTimer = null;
+
+/**
+ * Lädt das gewählte Modell des eingebauten Dienstes herunter, falls seine Datei
+ * fehlt (neue Instanz mit Voyage-Vorgabe, geleertes Modell-Volume). Ist es da,
+ * werden Dokumente, Akten und Hilfe nachgeholt, die inzwischen ohne Embedding
+ * blieben.
+ * Läuft beim App-Start im Hintergrund; ein gescheiterter Download wird
+ * wiederholt. Ein Wechsel auf einen anderen Anbieter beendet das Warten.
+ * @returns {Promise<'bereit'|'wartet'|'entfaellt'>}
+ */
+export async function eingebautesModellVorbereiten({ gewartet = false } = {}) {
+  if (vorbereitungTimer) { clearTimeout(vorbereitungTimer); vorbereitungTimer = null; }
+  const cfg = embeddingConfig(await loadDynamicSettings());
+  if (cfg.providerId !== EINGEBAUTES_EMBEDDING.providerId || !eingebautesModell(cfg.model)) return 'entfaellt';
+  const { laeuft, modelle } = await modellZustaende();
+  const { zustand, fehler } = modelle.find((m) => m.model === cfg.model);
+  if (zustand === 'zu_wenig_ram') return 'entfaellt';
+  if (laeuft && (zustand === 'bereit' || zustand === 'unbekannt')) {
+    if (gewartet) {
+      appLog('INFO', 'embedding', `Embedding-Modell ${cfg.model} ist bereit`);
+      await starteNeuberechnung({ grund: 'modell-bereit' });
+      startHelpEmbeddingJob({ reason: 'modell-bereit' });
+    }
+    return 'bereit';
+  }
+  if (laeuft && zustand !== 'laedt') {
+    if (zustand === 'fehler') appLog('WARN', 'embedding', `Download von ${cfg.model} fehlgeschlagen, neuer Versuch: ${fehler || 'unbekannter Fehler'}`);
+    await modellHolen(cfg.model).catch((err) => console.warn('[embedding] Modell-Download nicht gestartet:', err.message));
+  }
+  vorbereitungTimer = setTimeout(() => {
+    vorbereitungTimer = null;
+    eingebautesModellVorbereiten({ gewartet: true })
+      .catch((err) => console.warn('[embedding] Modell nicht vorbereitet:', err.message));
+  }, zustand === 'fehler' ? VORBEREITEN_FEHLER_MS : VORBEREITEN_TAKT_MS);
+  vorbereitungTimer.unref?.();
+  return 'wartet';
 }

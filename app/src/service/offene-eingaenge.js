@@ -111,6 +111,11 @@ function anzeigename(...kandidaten) {
   return 'Dokument';
 }
 
+/** Ohne gespeicherten Auftrag stammt ein ausstehender Upload vom Scanner. */
+function retryHerkunft(r) {
+  return !r.eingang || r.eingang.fromScanner ? 'scanner' : 'upload';
+}
+
 // ── Quellen lesen ────────────────────────────────────────────────────────────
 
 async function leseQuellen() {
@@ -121,7 +126,7 @@ async function leseQuellen() {
          FROM postbuch._failed_documents f`),
     pool.query(
       `SELECT job_id, original_filename, created_at, next_retry_at, retry_count, max_retries,
-              last_error, status, (next_retry_at > now()) AS gesperrt
+              last_error, status, eingang, (next_retry_at > now()) AS gesperrt
          FROM postbuch._scan_retry_queue`),
     pool.query(
       `SELECT job_id, storage_id, storage_backend, reserved_postid, match_postid, created_at, expires_at,
@@ -166,7 +171,7 @@ export async function leseEingaenge() {
       gruppe: a.zustand === 'laeuft' ? 'verarbeitung' : 'wartet',
       zustand: a.zustand === 'laeuft' ? 'laeuft' : wartet ? 'zurueckgestellt' : 'eingereiht',
       name: anzeigename(alterFehl?.original_filename, alterRetry?.original_filename, a.label),
-      herkunft: alterRetry ? 'scanner' : a.herkunft,
+      herkunft: alterRetry ? retryHerkunft(alterRetry) : a.herkunft,
       eingangAm: alterRetry?.created_at || spur?.erstellt_am || job?.startedAt || a.eingereihtAm,
       schritt: a.zustand === 'laeuft' ? (job?.stepLabel || null) : null,
       grund: wartet ? (a.grund || 'KI-Dienst nicht erreichbar') : null,
@@ -282,7 +287,7 @@ export async function leseEingaenge() {
       gruppe: erschoepft ? 'handlung' : 'wartet',
       zustand: erschoepft ? 'scan_retry_erschoepft' : 'scan_retry',
       name: anzeigename(r.original_filename),
-      herkunft: 'scanner',
+      herkunft: retryHerkunft(r),
       eingangAm: r.created_at,
       schritt: null,
       grund: erschoepft
@@ -596,6 +601,7 @@ export async function verwirf(schluessel, benutzer) {
       pufferJobId: storageId ? null : item.pufferJobId,
       label: e.name,
       praefix: 'Verworfen',
+      eingang: item.input,
     });
     // Auch nach einem Fehlschlag ist der Auftrag beendet: Der Eingang steht
     // dann als Fehl- bzw. Scan-Retry-Eintrag weiter in der Galerie.

@@ -30,14 +30,20 @@ export async function schreibeDauerhaft(verzeichnis, name, inhalt) {
   const filePath = path.join(verzeichnis, name);
   const tmpPath = `${filePath}.tmp`;
   await fs.mkdir(verzeichnis, { recursive: true });
-  const fh = await fs.open(tmpPath, 'w');
   try {
-    await fh.writeFile(inhalt);
-    await fh.sync();
-  } finally {
-    await fh.close();
+    const fh = await fs.open(tmpPath, 'w');
+    try {
+      await fh.writeFile(inhalt);
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await fs.rename(tmpPath, filePath);
+  } catch (err) {
+    // Bei vollem Datenträger bliebe sonst die halbe Datei liegen.
+    await fs.unlink(tmpPath).catch(() => {});
+    throw err;
   }
-  await fs.rename(tmpPath, filePath);
   const dir = await fs.open(verzeichnis, 'r').catch(() => null);
   if (dir) await dir.sync().catch(() => {}).finally(() => dir.close());
   return filePath;

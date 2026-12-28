@@ -37,6 +37,19 @@ function mmss(sek) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+/** Rückfrage-Streifen, bevor eine Änderung vorhandene Dokumente betreffen kann. */
+function Bestaetigung({ text, bestaetigen, onBestaetigen, onAbbrechen, laeuft }) {
+  return (
+    <div className="rounded-lg border border-amber-500/40 bg-amber-500/[0.07] p-3 space-y-2">
+      <p className="text-xs">{text}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={onBestaetigen} disabled={laeuft}>{bestaetigen}</Button>
+        <Button size="sm" variant="outline" onClick={onAbbrechen}>Abbrechen</Button>
+      </div>
+    </div>
+  );
+}
+
 export default function NextcloudCard({ onCollapse }) {
   const qc = useQueryClient();
 
@@ -96,8 +109,9 @@ export default function NextcloudCard({ onCollapse }) {
   // setzt Feld und Konfiguration in einem Rutsch, und ein `setState` ist beim
   // direkt folgenden `mutate()` noch nicht sichtbar.
   const configMutation = useMutation({
-    mutationFn: (url) => api.nextcloud.saveConfig({
+    mutationFn: ({ url, bestaetigt } = {}) => api.nextcloud.saveConfig({
       baseUrl: (url ?? baseUrl).trim(),
+      bestaetigt,
       allowInsecure,
       allowPrivateTargets: privat ? true : undefined,
     }),
@@ -132,7 +146,7 @@ export default function NextcloudCard({ onCollapse }) {
     onSuccess: () => refetch(),
   });
   const credMutation = useMutation({
-    mutationFn: () => api.nextcloud.saveCredentials({ username: ncUser.trim(), appPassword: ncPass }),
+    mutationFn: ({ bestaetigt } = {}) => api.nextcloud.saveCredentials({ username: ncUser.trim(), appPassword: ncPass, bestaetigt }),
     onSuccess: () => {
       setNcPass(''); setManuell(false);
       qc.invalidateQueries({ queryKey: ['nextcloud-status'] });
@@ -157,6 +171,9 @@ export default function NextcloudCard({ onCollapse }) {
     onSuccess: (r) => setSelftest(r),
     onError: (e) => setSelftest({ ok: false, schritte: [], fehler: e.message }),
   });
+
+  const serverwechsel = configMutation.error?.payload?.code === 'SERVERWECHSEL';
+  const kontowechsel = credMutation.error?.payload?.code === 'KONTOWECHSEL';
 
   function kopiereLink(url) {
     navigator.clipboard.writeText(url).then(() => {
@@ -208,7 +225,7 @@ export default function NextcloudCard({ onCollapse }) {
           <label className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Server-Adresse</label>
           <Input
             value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
+            onChange={(e) => { setBaseUrl(e.target.value); if (serverwechsel) configMutation.reset(); }}
             placeholder="https://cloud.example.de"
             className="h-9 text-sm font-mono"
           />
@@ -231,7 +248,7 @@ export default function NextcloudCard({ onCollapse }) {
                   setBaseUrl(MAGENTACLOUD_URL);
                   setAllowInsecure(false);
                   setManuell(true);
-                  configMutation.mutate(MAGENTACLOUD_URL);
+                  configMutation.mutate({ url: MAGENTACLOUD_URL });
                 }}
                 disabled={configMutation.isPending}
               >
@@ -311,8 +328,17 @@ export default function NextcloudCard({ onCollapse }) {
             {configMutation.isPending ? 'Speichern…' : 'Adresse speichern'}
           </Button>
           {configMutation.isSuccess && <span className="text-xs text-emerald-600 flex items-center gap-1"><CheckCircle2 className="h-3.5 w-3.5" />Gespeichert</span>}
-          {configMutation.isError && <span className="text-xs text-destructive">{configMutation.error?.message}</span>}
+          {configMutation.isError && !serverwechsel && <span className="text-xs text-destructive">{configMutation.error?.message}</span>}
         </div>
+        {serverwechsel && (
+          <Bestaetigung
+            text={configMutation.error.message}
+            bestaetigen="Es ist derselbe Server"
+            laeuft={configMutation.isPending}
+            onBestaetigen={() => configMutation.mutate({ ...configMutation.variables, bestaetigt: true })}
+            onAbbrechen={() => { configMutation.reset(); setBaseUrl(status?.baseUrl || ''); }}
+          />
+        )}
 
         {/* ── Anmeldung ──────────────────────────────────────────────────── */}
         {status?.configured && (
@@ -409,7 +435,7 @@ export default function NextcloudCard({ onCollapse }) {
               <div className="rounded-lg border border-border/60 p-3 space-y-2">
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Benutzername</label>
-                  <Input value={ncUser} onChange={(e) => setNcUser(e.target.value)} className="h-8 text-sm font-mono" />
+                  <Input value={ncUser} onChange={(e) => { setNcUser(e.target.value); if (kontowechsel) credMutation.reset(); }} className="h-8 text-sm font-mono" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-muted-foreground uppercase tracking-wider">App-Passwort</label>
@@ -435,7 +461,16 @@ export default function NextcloudCard({ onCollapse }) {
                 <Button size="sm" onClick={() => credMutation.mutate()} disabled={credMutation.isPending || !ncUser.trim() || !ncPass}>
                   {credMutation.isPending ? 'Speichern…' : 'App-Passwort speichern'}
                 </Button>
-                {credMutation.isError && <p className="text-xs text-destructive">{credMutation.error?.message}</p>}
+                {kontowechsel && (
+                  <Bestaetigung
+                    text={credMutation.error.message}
+                    bestaetigen="Es sind dieselben Dateien"
+                    laeuft={credMutation.isPending}
+                    onBestaetigen={() => credMutation.mutate({ bestaetigt: true })}
+                    onAbbrechen={() => { credMutation.reset(); setNcUser(status?.username || ''); }}
+                  />
+                )}
+                {credMutation.isError && !kontowechsel && <p className="text-xs text-destructive">{credMutation.error?.message}</p>}
               </div>
             )}
           </div>

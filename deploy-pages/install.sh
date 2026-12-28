@@ -1028,7 +1028,7 @@ CADDY_IMAGE=postbuch-caddy:local4
 # haengt nur an embedding/ (Modell mit gepinnter Pruefsumme), nicht am App-Code.
 # Gebaut wird es nur bei aktivem Profil und nur, wenn es fehlt; jede Aenderung
 # in embedding/ zieht den Tag in docker-compose.yml und hier hoch.
-EMBEDDING_IMAGE=postbuch-embedding:local6
+EMBEDDING_IMAGE=postbuch-embedding:local7
 
 embedding_image_bauen() {
     embedding_profil_aktiv || return 0
@@ -2987,7 +2987,8 @@ lokal_bibliothek() {
     source "$quelle/scripts/postbuch-hostconfig.sh"
 }
 
-ist_wsl() { hostconfig_ist_wsl; }
+# Eigene Prüfung statt der aus der Bibliothek: Beim Entfernen ist sie nicht geladen.
+ist_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 
 # Frühere Installationen konnten das CUDA-Image ohne Zustimmungsvermerk nutzen.
 # Modell und Einstellungen bleiben für das Wiedereinschalten erhalten.
@@ -3259,8 +3260,8 @@ cuda_nachruesten() {
     if [[ "${gpu##*|}" != true ]]; then
         nvidia_toolkit_installieren || error "Das NVIDIA Container Toolkit konnte nicht eingerichtet werden."
     fi
-    success "CUDA ist freigegeben. Schalte die lokale KI unter Einstellungen → Stack ein."
-    info "Läuft die lokale KI bereits auf dem Prozessor, schalte sie dort aus und wieder ein."
+    success "CUDA ist freigegeben. Schalte die lokale KI unter Einstellungen → KI → Lokale KI ein."
+    info "Läuft die lokale KI bereits auf dem Prozessor, schalte sie unter Einstellungen → Stack aus und wieder ein."
 }
 
 # Liegt ein (Linux-)Pfad in einem OneDrive-Ordner („OneDrive“ bzw.
@@ -3454,6 +3455,9 @@ LOKAL_BETRIEBSART=""          # lokal|klassisch, sobald entschieden
 LOKAL_VORGABE_LOKAL=false     # aus der Übergabedatei: Betriebsart 1 vorschlagen
 LOKAL_VORGABE_CUDA=""         # ja|nein: NVIDIA-Frage schon beantwortet
 LOKAL_VORGABE_LANGSAM=false   # langsame Stufe schon bestätigt
+LOKAL_VORGABE_MODELL=""       # gemma|glimmer: Modellfrage schon beantwortet
+LOKAL_QUELLE=""               # Verzeichnis mit den Modell-Manifesten
+LOKAL_MODELL_WAHL=""          # gewähltes Modell für POSTBUCH_LOKALKI_WAHL
 LOKAL_TOOLKIT_FEHLT=false     # Toolkit-Einrichtung in diesem Lauf gescheitert
 LK_GPU_VRAM=""; LK_GPU_NAME=""; LK_GPU_BEREIT=false
 LK_WEG=""; LK_GRUND=""; LK_WSL_GB=0; LK_BEDARF=0
@@ -3542,8 +3546,8 @@ lokalki_bewerten() {
 lokal_uebergabe_schreiben() {
     local tmp
     tmp=$(mktemp "$LOKAL_UEBERGABE_DATEI.XXXXXX") || return 1
-    if ! printf 'wsl_speicher_gb=%s\nbetriebsart=lokal\ncuda=%s\nlangsam=ja\n' \
-            "$LK_WSL_GB" "${LOKAL_VORGABE_CUDA:-nein}" > "$tmp"; then
+    if ! printf 'wsl_speicher_gb=%s\nbetriebsart=lokal\ncuda=%s\nlangsam=ja\nmodell=%s\n' \
+            "$LK_WSL_GB" "${LOKAL_VORGABE_CUDA:-nein}" "$LK_WAHL" > "$tmp"; then
         rm -f -- "$tmp"; return 1
     fi
     mv -f -- "$tmp" "$LOKAL_UEBERGABE_DATEI"
@@ -3557,6 +3561,7 @@ lokal_uebergabe_lesen() {
             betriebsart=lokal) LOKAL_VORGABE_LOKAL=true ;;
             cuda=ja|cuda=nein) LOKAL_VORGABE_CUDA="$v" ;;
             langsam=ja) LOKAL_VORGABE_LANGSAM=true ;;
+            modell=gemma|modell=glimmer) LOKAL_VORGABE_MODELL="$v" ;;
         esac
     done < "$f"
     rm -f -- "$f"
@@ -3589,6 +3594,40 @@ die Einrichtung danach von selbst fort."
     exit "$LOKAL_UEBERGABE_EXIT"
 }
 
+# Modell der lokalen KI. Gefragt wird nur, wenn beide auf diesem Rechner laufen;
+# sonst bleibt es bei dem, das geht. Setzt das Manifest (LK_*) und LK_WEG auf
+# das gewählte Modell. $1 nutzbarer Grafikspeicher in MiB oder leer.
+lokal_modell_waehlen() {
+    local vram="$1" wahl weg_gemma gb_glimmer gb_gemma mehr=""
+    hostconfig_lokalki_manifest "$LOKAL_QUELLE" gemma || return 1
+    lokalki_bewerten "$vram"; weg_gemma="$LK_WEG"; gb_gemma=$(gb_aufrunden "$LK_BEDARF")
+    # Ältere oder beschädigte Release-Bäume: ohne zweites Manifest gilt Gemma.
+    if hostconfig_lokalki_manifest "$LOKAL_QUELLE" glimmer; then
+        lokalki_bewerten "$vram"; gb_glimmer=$(gb_aufrunden "$LK_BEDARF")
+        if [[ "$LK_WEG" != nein ]]; then
+            [[ "$weg_gemma" == nein ]] && return 0
+            if [[ "$LOKAL_VORGABE_MODELL" == glimmer ]]; then return 0; fi
+            if [[ -z "$LOKAL_VORGABE_MODELL" ]]; then
+                [[ "$LK_WEG" == wsl-mehr && "$weg_gemma" == ok ]] && mehr="
+   Dafür braucht WSL mehr Arbeitsspeicher; der Installer fragt danach."
+                panel "Welches Modell soll deine Dokumente lesen?" "1) Glimmer 1.5 (empfohlen): gute Leseleistung, aber langsam.
+   etwa 5 bis 15 Minuten je Dokument, Download rund $gb_glimmer GB.$mehr
+2) Gemma 4 12B: schnell, aber nur Basisleistung mit mehr Lesefehlern.
+   etwa 1 bis 3 Minuten je Dokument, Download rund $gb_gemma GB.
+
+Wechseln lässt sich später unter Einstellungen → KI → Lokale KI."
+                while true; do
+                    wahl=$(prompt "Modell [1/2]" "1")
+                    [[ "$wahl" == 1 || "$wahl" == 2 ]] && break
+                done
+                [[ "$wahl" == 1 ]] && return 0
+            fi
+        fi
+    fi
+    hostconfig_lokalki_manifest "$LOKAL_QUELLE" gemma || return 1
+    lokalki_bewerten "$vram"
+}
+
 # Die lokale KI in fester Reihenfolge: NVIDIA-Bedingungen und Toolkit, danach
 # Speicher und Platz mit dem tatsächlich nutzbaren Grafikspeicher, dann das
 # Tempo, zuletzt (falls nötig) mehr Speicher für WSL.
@@ -3612,6 +3651,7 @@ lokal_ki_dialog() {
         else
             LOKAL_CUDA_ZUSTIMMUNG=""; LOKAL_VORGABE_CUDA=nein
             info "Ohne Zustimmung bleibt die Grafikkarte ungenutzt. Ich prüfe, ob es ohne sie reicht."
+            info "Später nachholen: Installationsbefehl erneut ausführen und „NVIDIA-Grafikkarte einrichten“ wählen."
         fi
     elif [[ -z "$LK_GPU_VRAM" ]]; then
         info "Keine NVIDIA-Grafikkarte erkannt."
@@ -3620,7 +3660,7 @@ lokal_ki_dialog() {
     # Reicht es nicht, erklärt die Betriebsart beim nächsten Durchlauf den Grund.
     # Nach einem Nein zu NVIDIA bietet sie den Weg mit Grafikkarte wieder an,
     # deshalb steht der Grund dann hier.
-    lokalki_bewerten "$vram"
+    lokal_modell_waehlen "$vram" || return 1
     if [[ "$LK_WEG" == nein ]]; then
         [[ "$LOKAL_VORGABE_CUDA" == nein ]] && info "Ohne die NVIDIA-Grafikkarte reicht es nicht. $LK_GRUND"
         return 1
@@ -3642,8 +3682,8 @@ Das lässt sich später jederzeit in den Einstellungen umstellen."
     if [[ "$LK_WEG" == wsl-mehr ]]; then
         lokal_wsl_speicher_anbieten || return 1
     fi
-    LOKAL_KI=true
-    success "Lokale KI: $LK_MODELL, Stufe $LK_STUFE (Download rund $(( LK_BEDARF / 1024 ** 3 + 1 )) GB nach dem Start)"
+    LOKAL_KI=true; LOKAL_MODELL_WAHL="$LK_WAHL"
+    success "Lokale KI: $LK_ANZEIGE, Stufe $LK_STUFE (Download rund $(( LK_BEDARF / 1024 ** 3 + 1 )) GB nach dem Start)"
 }
 
 # Eingangsfrage der Erstinstallation. „Komplett lokal“ gibt es nur, wenn die
@@ -3662,14 +3702,17 @@ betriebsart_dialog() {
     if ist_wsl && [[ "$INSTALL_DIR" == /mnt/* ]]; then
         error "Unter WSL muss postbuch.net im Linux-Dateisystem liegen (z. B. ~/postbuch), nicht unter $INSTALL_DIR."
     fi
-    if ! hostconfig_lokalki_manifest "$quelle"; then
+    LOKAL_QUELLE="$quelle"
+    if ! hostconfig_lokalki_manifest "$quelle" gemma; then
         warn "Das Modellverzeichnis dieses Releases ist nicht lesbar – klassische Einrichtung."
         return 0
     fi
     lokal_uebergabe_lesen
     lokal_gpu_lesen
     while true; do
-        LOKAL_KI=false
+        LOKAL_KI=false; LOKAL_MODELL_WAHL=""
+        # Ob „Komplett lokal“ geht, entscheidet das genügsamere Modell.
+        hostconfig_lokalki_manifest "$quelle" gemma || return 0
         mit_gpu=nein; grund=""; hinweis=""
         if lokal_gpu_moeglich; then
             lokalki_bewerten "$LK_GPU_VRAM"; mit_gpu="$LK_WEG"; grund="$LK_GRUND"
@@ -3712,7 +3755,7 @@ diesem Rechner kannst du dort ebenfalls wählen."
                 LOKAL_BETRIEBSART=lokal
                 return 0
             fi
-            LOKAL_VORGABE_LOKAL=false; LOKAL_VORGABE_LANGSAM=false
+            LOKAL_VORGABE_LOKAL=false; LOKAL_VORGABE_LANGSAM=false; LOKAL_VORGABE_MODELL=""
             lokal_cuda_nein_vergessen
             info "Zurück zur Betriebsart."
             continue
@@ -3722,7 +3765,7 @@ diesem Rechner kannst du dort ebenfalls wählen."
         echo ""
         printf "  ${C_BOLD}${C_CYAN}SCHRITT: Betriebsart${C_RESET}\n"
         panel "Komplett lokal oder mit Cloud-Diensten?" "1) Komplett lokal: Die Originale liegen in einem Ordner auf diesem Rechner,
-   die KI läuft hier (Modell rund 9 GB, am besten mit NVIDIA-Grafikkarte).
+   die KI läuft hier (Modell rund 9 bis 13 GB, am besten mit NVIDIA-Grafikkarte).
    Kein Cloud-Konto nötig.$hinweis
 2) Klassisch: Ablage (OneDrive, Nextcloud, …) und KI (API-Schlüssel) wählst du
    nach dem ersten Login im Einrichtungsassistenten.
@@ -3737,7 +3780,7 @@ Beides lässt sich später in den Einstellungen ändern, ohne neu zu installiere
             LOKAL_BETRIEBSART=lokal
             return 0
         fi
-        LOKAL_VORGABE_LOKAL=false; LOKAL_VORGABE_LANGSAM=false
+        LOKAL_VORGABE_LOKAL=false; LOKAL_VORGABE_LANGSAM=false; LOKAL_VORGABE_MODELL=""
         lokal_cuda_nein_vergessen
         info "Zurück zur Betriebsart."
     done
@@ -3745,7 +3788,7 @@ Beides lässt sich später in den Einstellungen ändern, ohne neu zu installiere
 
 # Nach dem Stackstart: Einschalten der lokalen KI als Auftrag an den Host-Agenten.
 # Er lädt das Modell (Prüfsummen fest im Release), schreibt die Startwerte und
-# startet den Dienst; den Fortschritt zeigt der Reiter Stack.
+# startet den Dienst; den Fortschritt zeigt die Karte „Lokale KI“ im Reiter KI.
 # Die lokale KI richtet der Host-Agent ein. Scheitert seine Einrichtung, bleibt
 # die KI dem Assistenten überlassen – sonst stünden alle Modellklassen auf
 # einem Dienst, den niemand startet.
@@ -3772,7 +3815,7 @@ lokalki_auftrag_einreihen() {
     $SUDO chmod 600 "$tmp" && $SUDO mv -f "$tmp" "$dir/anforderung.kv" || { $SUDO rm -f "$tmp"; return 0; }
     $SUDO systemctl start --no-block postbuch-update-agent.service 2>/dev/null || true
     success "Lokale KI angefordert: Das Modell wird jetzt im Hintergrund geladen."
-    echo "  Fortschritt: Einstellungen → Stack. Bis das Modell bereit ist, warten neue"
+    echo "  Fortschritt: Einstellungen → KI → Lokale KI. Bis das Modell bereit ist, warten neue"
     echo "  Dokumente in der Warteschlange."
 }
 
@@ -3910,7 +3953,7 @@ zusammenfassung_bestaetigen() {
             else
                 ki="Grafikkarte $LK_GPU_NAME"
             fi
-            z+="KI:             lokal, $LK_MODELL ($ki), Download rund $(gb_aufrunden "$LK_BEDARF") GB nach dem Start"$'\n'
+            z+="KI:             lokal, $LK_ANZEIGE ($ki), Download rund $(gb_aufrunden "$LK_BEDARF") GB nach dem Start"$'\n'
         fi
     else
         z+="Betriebsart:    klassisch (Ablage und KI richtet der Assistent ein)"$'\n'
@@ -4027,6 +4070,7 @@ setup_fragen() {
     fi
 
     OPENAI_API_KEY=""
+    MISTRAL_API_KEY=""
     ANTHROPIC_API_KEY=""
     LLM_EMPFEHLUNGEN_ABO=""
     LLM_EMPFEHLUNGEN_AUTO=""
@@ -4182,11 +4226,14 @@ INSTANCE_NAME=$INSTANCE_NAME
 # Neue Installationen nutzen den eingebauten Embedding-Dienst.
 COMPOSE_PROFILES=embedding
 POSTBUCH_CUDA_ZUSTIMMUNG=$LOKAL_CUDA_ZUSTIMMUNG
+# Modell der lokalen KI (gemma oder glimmer); Wechsel unter Einstellungen → KI → Lokale KI.
+POSTBUCH_LOKALKI_WAHL=$LOKAL_MODELL_WAHL
 
 # ── LLM: Dokumentenanalyse ────────────────────────────────────────
 # Leer = keine Cloud-KI. Weitere Provider (Ollama, LM Studio, OpenRouter,
 # beliebige OpenAI-kompatible Dienste) werden im Web-UI angelegt, nicht hier.
 OPENAI_API_KEY=$OPENAI_API_KEY
+MISTRAL_API_KEY=$MISTRAL_API_KEY
 
 # ── Kuratierte Modellempfehlungen (Online-Rueckweg, derzeit inaktiv) ────────
 # Der aktuelle Release liest seine mitgelieferte Empfehlung lokal. Diese beiden
@@ -5569,8 +5616,9 @@ Wants=docker.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/postbuch/postbuch-update-agent.sh
-# Ein Update darf lange dauern (vite-Build auf schwacher Hardware).
-TimeoutStartSec=7200
+# Kein Zeitlimit: Downloads dauern über langsame Leitungen Stunden. Abbrüche bei
+# Stillstand regelt der Agent selbst.
+TimeoutStartSec=infinity
 UNITEOF
     $SUDO tee /etc/systemd/system/postbuch-update-agent.timer >/dev/null <<'TIMEREOF' || return 1
 [Unit]
@@ -5639,7 +5687,7 @@ SUDO_KEEPALIVE_PID=""
 # späteren "sudo -n" in aktualisiere_vorhandenen_update_agent zu überlassen)
 # und hält den Sudo-Timestamp per Hintergrundschleife für die Laufzeit des
 # Skripts wach. Ohne das würde ein evtl. sehr langer Build (schwache
-# Hardware, siehe TimeoutStartSec=7200 der Agent-Unit) den Timestamp
+# Hardware oder langsame Leitung) den Timestamp
 # ablaufen lassen, bevor der Refresh danach drankommt — auf Systemen ohne
 # passwortlosen Sudo scheitert der Refresh dann bei jedem Update lautlos.
 sudo_keepalive_starten() {
@@ -6438,6 +6486,15 @@ if [[ "$MODE" == "uninstall" ]]; then
         [[ "$ABLAGE_BEHALTEN" == "$INSTALL_DIR_ABS"/* ]] && \
             echo "    (wird vorher nach $(deinstall_ablage_ziel "$INSTALL_DIR_ABS") verschoben)"
     fi
+    # Der Schlüssel steht in der .env, solange der Zugang eingerichtet ist, auch
+    # ausgeschaltet. Bei Cloudflare aufräumen kann nur die laufende App.
+    if grep -Eq "^CF_TUNNEL_TOKEN=['\"]?[^'\"[:space:]]" "$INSTALL_DIR/.env" 2>/dev/null; then
+        echo ""
+        warn "Der Zugang von außen (Cloudflare) ist noch eingerichtet."
+        echo "    Tunnel, DNS-Eintrag und Zugriffsregel bleiben sonst bei Cloudflare stehen."
+        echo "    Brich hier mit Enter ab und klicke zuerst in postbuch.net auf „Entfernen“:"
+        echo "    Einstellungen → Personen & Zugänge → Zugang von außen."
+    fi
     echo ""
     warn "Diese Aktion kann nicht rückgängig gemacht werden!"
     echo ""
@@ -7154,7 +7211,7 @@ else
     echo "  Alles Weitere richtet der Assistent beim ersten Aufruf ein:"
     if $LOKAL_ABLAGE; then
         echo "  Ablage: $LOKAL_ABLAGE_ANZEIGE"
-        $LOKAL_KI && echo "  KI: lokal (das Modell lädt im Hintergrund, Fortschritt unter Einstellungen → Stack)"
+        $LOKAL_KI && echo "  KI: lokal (das Modell lädt im Hintergrund, Fortschritt unter Einstellungen → KI)"
         echo "  Im Assistenten folgen Scanner, Push und Backup$($LOKAL_KI || printf ', außerdem die KI')."
     else
         echo "  Ablage, OneDrive/Nextcloud, KI und Embedding, Scanner, Push und Backup."

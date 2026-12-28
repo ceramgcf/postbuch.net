@@ -35,6 +35,8 @@ async function statusAntwort(req) {
   const emails = await freigegebeneEmails();
   return {
     ...zustandFuerAnzeige(zustand, { adminEmail, tokenHinterlegt: await tokenHinterlegt() }),
+    // Der Host-Dienst arbeitet noch an einem anderen Auftrag; der Tunnel startet danach.
+    startWartet: zustand.schritt === 'warten' && zustand.startOffen === true,
     restoreHinweis: zustand.restoreHinweis === true,
     abgleichFehler: zustand.abgleichFehler || null,
     freigegebeneAnzahl: emails.length,

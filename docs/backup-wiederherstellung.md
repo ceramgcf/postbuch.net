@@ -81,7 +81,9 @@ zehn Minuten nach dem Start von postbuch.net, nach dem Aufwachen aus dem
 Ruhezustand spätestens innerhalb einer Stunde. Auch nach mehreren verpassten
 Terminen entsteht dabei nur eine Sicherung. Scheitert ein Lauf, versucht
 postbuch.net es frühestens sechs Stunden später erneut. Der eingestellte
-Zeitpunkt bleibt der reguläre Termin.
+Zeitpunkt bleibt der reguläre Termin. Ist eine fällige Sicherung seit mindestens
+24 Stunden nicht gelungen, warnt das [Dashboard](oberflaeche.md#dashboard) und
+nennt das Datum.
 
 Voraussetzung ist ein eingerichteter Backup-Ordner. Er entsteht als
 `<postbuch.net-Wurzelverzeichnis>/_backup` unterhalb des Wurzelordners, sobald
@@ -445,7 +447,7 @@ Erkannt werden:
 | Das Backup nutzte einen Ablageordner auf dem Rechner, hier ist keiner festgelegt | Den Ordner mit den Originalen herüberkopieren und unter **Ablage** festlegen – ohne Host-Agent per Installer, Betriebsart **Komplett lokal**, mit demselben Ordner |
 | Im festgelegten Ablageordner fehlen die Dateien der Dokumente, etwa weil die Sicherung in einen neuen, leeren Ordner eingespielt wurde | Den Ordner mit den Originalen in diesen Ordner kopieren oder ihn unter **Ablage** als Ablageordner festlegen. Bis dahin lassen sich die Dokumente nicht öffnen; ihre Verknüpfungen bleiben erhalten |
 | Dieses System hat einen Ablageordner, das gesicherte System hatte keinen und nutzte OneDrive oder Nextcloud | Optional: mit **Umzug vorbereiten** alle Dokumente per [Ablage-Umzug](storage-backends.md#umzug-zwischen-den-dateiablagen) in den Ordner auf diesem Rechner kopieren |
-| Lokale KI oder Embedding-Dienst liefen im gesicherten System, hier nicht | Auf geeigneter Hardware unter [Einstellungen → Stack](betrieb-troubleshooting.md#der-stack) einschalten. Wenn die lokale KI auf diesem Rechner nicht läuft, im Assistenten unter **KI** einen erreichbaren Anbieter einrichten und dessen Modelle den Aufgaben zuordnen |
+| Lokale KI oder Embedding-Dienst liefen im gesicherten System, hier nicht | Auf geeigneter Hardware unter **Einstellungen → KI** in den Karten [Lokale KI](ki-provider.md#eingebaute-lokale-ki) und **Embeddings** einschalten. Wenn die lokale KI auf diesem Rechner nicht läuft, im Assistenten unter **KI** einen erreichbaren Anbieter einrichten und dessen Modelle den Aufgaben zuordnen |
 | Der Scanner-Dienst lief im gesicherten System, hier nicht | Nichts: postbuch.net schaltet ihn nach dem Einspielen selbst wieder ein, die Einstellungen des Scanners kommen aus der Sicherung. Der Hinweis bleibt nur stehen, wenn das scheitert; den Stand zeigt [Einstellungen → Stack](betrieb-troubleshooting.md#der-stack) |
 | HTTPS lief im gesicherten System, hier nicht, und die DuckDNS-Adresse ist dieselbe | Im Assistenten unter **Instanz** einrichten |
 | Das gesicherte System war unter einer DuckDNS-Adresse mit HTTPS erreichbar, die dieses System nicht nutzt | Ein einziger Hinweis **HTTPS-Adresse … übernehmen?**, auch wenn HTTPS hier noch gar nicht läuft. Mit **Adresse übernehmen** öffnet sich im Assistenten unter **Instanz** das Feld **TLS über DuckDNS** mit der bisherigen Domain. Das DuckDNS-Token steht nicht in der Sicherung: Es steht auf duckdns.org nach der Anmeldung oben auf der Seite. Den alten Rechner vorher abschalten oder dort HTTPS abschalten. Nach **TLS aktivieren** trägt postbuch.net die [Heimnetz-Adresse dieses Rechners](installation.md#neue-heimnetz-adresse-des-rechners) selbst bei DuckDNS ein |
@@ -468,7 +470,7 @@ nur für eine leere Instanz; ein eingespieltes Backup hat Vorrang.
   wieder da. Der lokale Ablageordner bleibt zunächst ungenutzt; die
   [Selbstprüfung](#nach-dem-einspielen-selbstprüfung) bietet an, die Dokumente
   per Ablage-Umzug dorthin zu kopieren. Die eingebaute lokale KI
-  lässt sich unter [Einstellungen → Stack](betrieb-troubleshooting.md#der-stack)
+  lässt sich unter [Einstellungen → KI → Lokale KI](ki-provider.md#eingebaute-lokale-ki)
   einschalten und den Modellklassen zuordnen.
 - **Ablage auf einem Rechner an einen anderen Rechner umziehen**, etwa vom
   Windows-PC auf einen Raspberry Pi: Den ganzen Ablageordner samt `_backup` auf

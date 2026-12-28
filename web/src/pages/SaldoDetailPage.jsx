@@ -20,6 +20,7 @@ import { Dialog, DialogTitle, DialogDescription, DialogFooter } from '@/componen
 import { PageLoader, EmptyState } from '@/components/ui/spinner';
 import { formatCurrency, formatDate } from '@/lib/utils';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl } from '@/lib/betrag';
 import {
   ArrowLeft, Plus, Pencil, Trash2, Database, Play,
   TrendingUp, TrendingDown, AlertTriangle, ExternalLink, Save, X, Lock,
@@ -165,12 +166,19 @@ function BuchungDialog({ open, onOpenChange, initial, onSubmit, isPending }) {
   const todayStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const [datum, setDatum] = useState((initial?.datum ?? '').slice(0, 10) || todayStr);
   const [zweck, setZweck] = useState(initial?.zweck || '');
-  const [betrag, setBetrag] = useState(initial?.betrag != null ? String(initial.betrag) : '');
+  const [betrag, setBetrag] = useState(initial?.betrag != null ? String(initial.betrag).replace('.', ',') : '');
+  const [fehler, setFehler] = useState(null);
   const [saldoArt, setSaldoArt] = useState(initial?.saldo_art || 'positiv');
 
   const handleSubmit = () => {
     if (!datum || !zweck.trim() || !betrag) return;
-    onSubmit({ datum, zweck: zweck.trim(), betrag: parseFloat(betrag), saldo_art: saldoArt });
+    const wert = leseZahl(betrag);
+    if (wert === null || !(wert >= 0)) {
+      setFehler('Bitte einen gültigen Betrag ab 0 eingeben, z. B. 1.234,56.');
+      return;
+    }
+    setFehler(null);
+    onSubmit({ datum, zweck: zweck.trim(), betrag: wert, saldo_art: saldoArt });
   };
 
   return (
@@ -192,7 +200,7 @@ function BuchungDialog({ open, onOpenChange, initial, onSubmit, isPending }) {
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="text-sm font-medium">Betrag (€) *</label>
-            <Input type="number" step="0.01" min="0" value={betrag}
+            <Input type="text" inputMode="decimal" value={betrag}
               onChange={(e) => setBetrag(e.target.value)} placeholder="0,00" />
           </div>
           <div>
@@ -203,6 +211,7 @@ function BuchungDialog({ open, onOpenChange, initial, onSubmit, isPending }) {
             </Select>
           </div>
         </div>
+        {fehler && <p className="text-sm text-destructive">{fehler}</p>}
       </div>
       <DialogFooter>
         <Button variant="outline" onClick={() => onOpenChange(false)}>Abbrechen</Button>

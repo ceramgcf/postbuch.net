@@ -127,6 +127,15 @@ async function assertPostExists(postid, db) {
   if (r.rows.length === 0) throw new AkteServiceError(`Dokument ${postid} nicht gefunden`, 404, 'post_not_found');
 }
 
+/** Wiedervorlagen einer Akte für den Snapshot; sie hängen per Cascade an der Akte. */
+export async function ladeWiedervorlagen(akteid, db = poolQuery) {
+  const r = await db(
+    `SELECT wv_id, faellig_am, aktion, erledigt, created_at FROM wiedervorlage WHERE akteid = $1 ORDER BY wv_id`,
+    [akteid],
+  );
+  return r.rows;
+}
+
 const AKTE_META_FIELDS = ['betreff', 'beschreibung', 'schlagwoerter', 'notiz', 'historisch', 'dok_sort_mode'];
 
 // ── Zentraler Operations-Dispatcher ───────────────────────────────────────────
@@ -188,11 +197,11 @@ export async function runAkteOp(op, db = poolQuery) {
     }
 
     case 'delete_akte': {
-      // Snapshot vor dem Löschen (für Undo). Cascade löscht akte_dokument-Links mit.
+      // Snapshot vor dem Löschen (für Undo). Cascade löscht akte_dokument-Links und Wiedervorlagen mit.
       const akteR = await db(`SELECT * FROM akte WHERE akteid = $1`, [op.akteid]);
       if (akteR.rows.length === 0) throw new AkteServiceError(`Akte ${op.akteid} nicht gefunden`, 404, 'akte_not_found');
       const dokR = await db(`SELECT postid, sort_order, added_at FROM akte_dokument WHERE akteid = $1 ORDER BY sort_order ASC`, [op.akteid]);
-      const snapshot = { akte: akteR.rows[0], dokumente: dokR.rows };
+      const snapshot = { akte: akteR.rows[0], dokumente: dokR.rows, wiedervorlagen: await ladeWiedervorlagen(op.akteid, db) };
       delete snapshot.akte.embedding; // Vektor nicht mitschleppen — wird neu berechnet
       ohneSuchspalten(snapshot.akte);
       await db(`DELETE FROM akte WHERE akteid = $1`, [op.akteid]);
@@ -205,7 +214,7 @@ export async function runAkteOp(op, db = poolQuery) {
     }
 
     case 'restore_akte': {
-      const { akte, dokumente } = op.snapshot || {};
+      const { akte, dokumente, wiedervorlagen } = op.snapshot || {};
       if (!akte?.akteid) throw new AkteServiceError('Ungültige Snapshot-Daten', 400, 'bad_snapshot');
       await db(`
         INSERT INTO akte (akteid, betreff, beschreibung, schlagwoerter, notiz, historisch, dok_sort_mode, created_at, updated_at)
@@ -219,6 +228,14 @@ export async function runAkteOp(op, db = poolQuery) {
           VALUES ($1, $2, $3, COALESCE($4, now()))
           ON CONFLICT (akteid, postid) DO NOTHING
         `, [akte.akteid, dok.postid, dok.sort_order ?? 0, dok.added_at ?? null]);
+      }
+      for (const wv of (Array.isArray(wiedervorlagen) ? wiedervorlagen : [])) {
+        // Mit alter wv_id, damit bereits verschickte Erinnerungen als verschickt gelten.
+        await db(`
+          INSERT INTO wiedervorlage (wv_id, akteid, faellig_am, aktion, erledigt, created_at)
+          VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()))
+          ON CONFLICT (wv_id) DO NOTHING
+        `, [wv.wv_id, akte.akteid, wv.faellig_am, wv.aktion, wv.erledigt ?? false, wv.created_at ?? null]);
       }
       uiLog('RESTORE', 'akte', akte.akteid, 'akte wiederhergestellt');
       scheduleAkteEmbedding(akte.akteid);

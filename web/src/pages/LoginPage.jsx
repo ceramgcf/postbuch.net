@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { useAuth } from '@/hooks/useAuth';
+import { zielNachLogin } from '@/lib/login-rueckweg';
 import { hatGeteilteDateien, hatGeteilteFotos } from '@/lib/geteilteDateien';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -98,10 +99,13 @@ export default function LoginPage() {
 
   // Vor der Anmeldung geteilte Dateien (Share-Target) warten im Cache des
   // Service-Workers – dann direkt zum Fotoimport bzw. zur Jobs-Ansicht, die
-  // sie abholen. Der Fotoimport reicht wartende PDFs danach weiter.
+  // sie abholen. Der Fotoimport reicht wartende PDFs danach weiter. Sonst geht
+  // es zu der Seite, für die die Anmeldung nötig war.
   async function weiter() {
+    const ziel = zielNachLogin();
     if (await hatGeteilteFotos()) navigate('/foto-import');
-    else navigate((await hatGeteilteDateien()) ? '/logs?geteilt=1' : '/');
+    else if (await hatGeteilteDateien()) navigate('/logs?geteilt=1');
+    else navigate(ziel, { replace: true });
   }
 
   async function fertig(data) {
@@ -164,7 +168,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className="min-h-screen flex items-center justify-center bg-background pt-safe pb-safe px-[max(1rem,env(safe-area-inset-left,0px))]">
       {/* Subtle decorative gradient orbs */}
       <div className="fixed inset-0 overflow-hidden pointer-events-none">
         <div className="absolute -top-40 -right-40 w-80 h-80 rounded-full bg-primary/5 blur-3xl" />

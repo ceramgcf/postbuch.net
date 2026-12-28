@@ -33,17 +33,17 @@ const SERVER_VERSION = '1.0.0';
 const POSTID_RE = /^P\d{6}$/;
 
 const INSTRUCTIONS =
-  'Dieser Connector beantwortet Fragen zum privaten Dokumentenarchiv des Nutzers (Postbuch). ' +
+  'Dieser Connector beantwortet Fragen zum privaten Dokumentenarchiv des Nutzers (postbuch.net). ' +
   'Nutze `askPostbuch` für JEDE Frage zu Dokumenten, Akten, Fristen, Wiedervorlagen oder ' +
-  'offenen Rechnungen — ein interner Agent recherchiert und antwortet, du brauchst die ' +
+  'offenen Rechnungen – ein interner Agent recherchiert und antwortet, du brauchst die ' +
   'internen Konventionen nicht zu kennen. `getDocument` lädt das PDF eines konkreten ' +
   'Dokuments (per postid, z.B. P000123) in den Kontext. Sobald eine Frage die eigene ' +
-  'reale Lage des Nutzers berührt — nicht bloßes Weltwissen —, kann die Antwort in ' +
+  'reale Lage des Nutzers berührt – nicht bloßes Weltwissen –, kann die Antwort in ' +
   'seinen Unterlagen liegen; sieh dann zuerst hier nach. Für reines Allgemeinwissen ' +
   'ohne Nutzerbezug rufe die Tools nicht auf.';
 
 const INFO_TEXT =
-  'Postbuch ist das private Dokumentenarchiv des Nutzers (Post-/Rechnungs-/Behörden-Eingang, ' +
+  'postbuch.net ist das private Dokumentenarchiv des Nutzers (Post-/Rechnungs-/Behörden-Eingang, ' +
   'KI-klassifiziert und in Akten organisiert). Dieser MCP-Connector ist READ-ONLY: er kann ' +
   'recherchieren und Dokumente laden, aber nichts ändern. Zwei Werkzeuge: askPostbuch (Frage ' +
   'stellen → Prosa-Antwort + Quellen mit postid) und getDocument (PDF per postid laden).';
@@ -60,7 +60,7 @@ function buildServer(principal, abortSignal) {
   server.registerResource(
     'postbuch-info',
     'postbuch://info',
-    { title: 'Über diesen Connector', description: 'Kurzbeschreibung des Postbuch-Connectors', mimeType: 'text/plain' },
+    { title: 'Über diesen Connector', description: 'Kurzbeschreibung des postbuch.net-Connectors', mimeType: 'text/plain' },
     async (uri) => ({ contents: [{ uri: uri.href, text: INFO_TEXT }] }),
   );
 
@@ -68,19 +68,19 @@ function buildServer(principal, abortSignal) {
   server.registerTool(
     'askPostbuch',
     {
-      title: 'Postbuch fragen',
+      title: 'postbuch.net fragen',
       description:
-        'Beantwortet eine Frage zum privaten Postbuch-Dokumentenarchiv des Nutzers. Zuständig, ' +
-        'sobald eine Frage die eigenen, realen Angelegenheiten des Nutzers berührt — seinen ' +
+        'Beantwortet eine Frage zum privaten Dokumentenarchiv (postbuch.net) des Nutzers. Zuständig, ' +
+        'sobald eine Frage die eigenen, realen Angelegenheiten des Nutzers berührt – seinen ' +
         'dokumentierten Alltag, ganz gleich um welches Sachgebiet es geht. Sobald es nicht um bloßes ' +
-        'Weltwissen, sondern um seine konkrete Lage geht, ist die Antwort womöglich hier hinterlegt — ' +
+        'Weltwissen, sondern um seine konkrete Lage geht, ist die Antwort womöglich hier hinterlegt – ' +
         'dann im Zweifel zuerst hier nachsehen, statt aus Unwissen zu antworten oder nach Uploads zu ' +
         'fragen. Reines Allgemein-/Weltwissen ohne Nutzerbezug gehört nicht hierher. Ein interner ' +
         'Agent durchsucht Dokumente, Akten, Wiedervorlagen und Fälligkeiten und liefert eine fertige ' +
         'Antwort samt Quellen (jede Quelle trägt eine postid bzw. akteid). Für den PDF-Inhalt einer ' +
         'Quelle danach getDocument nutzen.',
       inputSchema: {
-        frage: z.string().describe('Die Frage des Nutzers zum Postbuch-Archiv (auf Deutsch).'),
+        frage: z.string().describe('Die Frage des Nutzers zum Archiv in postbuch.net (auf Deutsch).'),
         history: z
           .array(z.object({
             role: z.enum(['user', 'assistant']),
@@ -118,7 +118,7 @@ function buildServer(principal, abortSignal) {
     {
       title: 'Dokument (PDF) laden',
       description:
-        'Lädt das PDF eines Postbuch-Dokuments anhand seiner postid (Format PXXXXXX, z.B. P000123) ' +
+        'Lädt das PDF eines postbuch.net-Dokuments anhand seiner postid (Format PXXXXXX, z.B. P000123) ' +
         'als base64 in den Kontext. postids stammen aus den Quellen einer askPostbuch-Antwort.',
       inputSchema: {
         postid: z.string().describe('PostID des Dokuments (Format PXXXXXX, z.B. P000123).'),
@@ -136,7 +136,7 @@ function buildServer(principal, abortSignal) {
         const base64 = pdf.toString('base64');
         return {
           content: [
-            { type: 'text', text: `${filename} — ${pdf.length} Bytes${hinweis ? `\nHinweis: ${hinweis}` : ''}` },
+            { type: 'text', text: `${filename} – ${pdf.length} Bytes${hinweis ? `\nHinweis: ${hinweis}` : ''}` },
             {
               type: 'resource',
               resource: {

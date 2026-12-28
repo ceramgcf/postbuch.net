@@ -17,6 +17,7 @@ import {
   activeSignature, embedText, embeddingConfig,
 } from '../lib/embedding.js';
 import { getProvider } from '../lib/llm.js';
+import { schluesselFehlt } from '../lib/llm/registry.js';
 import { vorberechneteHilfevektoren } from '../lib/hilfe-vektoren.js';
 import { appVersion } from '../lib/app-version.js';
 import { appLog } from '../app-log.js';
@@ -249,7 +250,7 @@ function providerReady(settings) {
   if (!cfg.model) return false; // kein Embedding-Modell gewählt
   const provider = getProvider(settings, cfg.providerId);
   if (!provider || provider.aktiv === false || !provider.caps?.embeddings) return false;
-  return provider.id !== 'openai' || (!!provider.apiKey && provider.apiKey !== 'sk-...');
+  return !schluesselFehlt(provider);
 }
 
 export function istHilfekorpusVollstaendig(row) {

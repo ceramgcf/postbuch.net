@@ -10,7 +10,7 @@ Token. Ohne gültigen Token antwortet der Dienst mit `401`, solange er noch kein
 Token von der App geladen hat, mit `503`. Die Beispiele unten lassen den Token
 der Lesbarkeit halber weg.
 
-Ausgabeordner im Container: `/scans` (auf Host gemountet als `./scans_raw`).
+Ausgabeordner im Container: `/scans` (auf Host gemountet als `./data/scans_pending`).
 
 ## Übersicht
 
@@ -119,7 +119,8 @@ Der ADF-Stapel-Endpunkt `/scan/adf/batch/duplex` liefert statt `file` ein
 ## Hinweise
 
 - Scanner-Device: konfiguriert über `SCANNER_DEVICE_URL` (z. B. `http://192.168.1.100:80/eSCL`).
-- PDFs landen im Container-`/scans` (Host: `./scans_raw`). Die nachgelagerte `cleaner`/`onedrive`-Pipeline verschiebt/archiviert weiter nach `scans_done` und synchronisiert extern.
+- PDFs landen im Container-`/scans` (Host: `./data/scans_pending`). Der `cleaner` übergibt sie an die App und entfernt sie danach. Nicht verarbeitbare Dateien verschiebt er in den Unterordner `fehler`.
+- `ersetzen=<16 Hex-Zeichen>` (von der App vergeben) ordnet einen Scan einem PDF-Ersetzen-Auftrag zu; die Kennung steht als `_ers-<Kennung>` im Dateinamen.
 - Wenn du andere IP/Host möchtest, passe die URL entsprechend an und redeploye den Container:
 
 ```bash

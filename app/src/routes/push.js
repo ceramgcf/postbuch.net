@@ -17,6 +17,7 @@ import { query } from '../db.js';
 import {
   getVapidPublicKey, PUSH_CATEGORIES, webpushErlaubt, mitAboSperre,
 } from '../lib/webpush.js';
+import { assertSafeOutboundUrl } from '../lib/net-guard.js';
 
 const router = Router();
 const ADMIN_USERNAME = 'admin';
@@ -60,6 +61,13 @@ router.post('/subscribe', async (req, res) => {
 
   const username = req.session?.username;
   if (!username) return res.status(401).json({ error: 'Nicht authentifiziert' });
+
+  try {
+    const { dispatcher } = await assertSafeOutboundUrl(sub.endpoint);
+    dispatcher.close().catch(() => {});
+  } catch {
+    return res.status(400).json({ error: 'Der Push-Endpunkt ist keine erreichbare öffentliche Adresse' });
+  }
 
   try {
     // Prüfen und Speichern unter derselben Sperre wie das instanzweite

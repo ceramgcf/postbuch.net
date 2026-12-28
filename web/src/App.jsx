@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate } from 'react-router';
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/api/client';
 import { EINRICHTUNG_GATE_QUERY_KEY } from '@/lib/einrichtung-gate';
@@ -7,6 +7,10 @@ import { istSchlankeHilfe } from '@/lib/docs';
 import { useAuth } from '@/hooks/useAuth';
 import { AppShell } from '@/components/layout/AppShell';
 import StepUpDialog from '@/components/StepUpDialog';
+import IosApp from '@/components/IosApp';
+import { Button } from '@/components/ui/button';
+import { istIosApp } from '@/lib/ios-app';
+import { loginAdresse, zielNachLogin } from '@/lib/login-rueckweg';
 import { merkeSeite } from '@/lib/hilfe-zurueck';
 import { Spinner } from '@/components/ui/spinner';
 import { Logo } from '@/components/ui/Logo';
@@ -35,7 +39,6 @@ import ImportPage from '@/pages/ImportPage';
 import EingangDetailPage from '@/pages/EingangDetailPage';
 import DuplikatVergleichPage from '@/pages/DuplikatVergleichPage';
 import ImportwegePage from '@/pages/ImportwegePage';
-import DecisionPage from '@/pages/DecisionPage';
 import AssistantPage from '@/pages/AssistantPage';
 import EinrichtungPage from '@/pages/EinrichtungPage';
 import AblageUmzugPage from '@/pages/AblageUmzugPage';
@@ -53,17 +56,19 @@ function SeitenMerker() {
 
 function SchlankeHilfe({ einrichtungOffen }) {
   return (
-    <div className="flex h-screen flex-col bg-background">
-      <header className="flex items-center gap-3 border-b px-4 py-2.5">
-        <Logo size={30} />
-        <div className="min-w-0">
-          <p className="text-sm font-semibold leading-tight">Hilfe</p>
-          <p className="text-[11px] text-muted-foreground leading-tight">
-            {einrichtungOffen ? 'postbuch.net wird noch eingerichtet' : `postbuch.net · v${__APP_VERSION__}`}
-          </p>
+    <div className="flex h-screen flex-col bg-background seiten-safe">
+      <header className="kopf-safe border-b">
+        <div className="flex items-center gap-3 px-4 py-2.5">
+          <Logo size={30} />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold leading-tight">Hilfe</p>
+            <p className="text-[11px] text-muted-foreground leading-tight">
+              {einrichtungOffen ? 'postbuch.net wird noch eingerichtet' : `postbuch.net · v${__APP_VERSION__}`}
+            </p>
+          </div>
         </div>
       </header>
-      <main className="min-h-0 flex-1 overflow-y-auto">
+      <main className="min-h-0 flex-1 overflow-y-auto pb-safe">
         <Outlet />
       </main>
     </div>
@@ -110,6 +115,8 @@ function EinrichtungsGate({ children }) {
           <p className="mt-2 text-sm text-muted-foreground">
             Die Oberfläche bleibt geschlossen, bis postbuch.net den Einrichtungszustand sicher prüfen kann. Bitte lade die Seite erneut.
           </p>
+          {/* Die installierte iPhone-App hat keinen Neuladen-Knopf. */}
+          {istIosApp() && <Button className="mt-4" onClick={() => window.location.reload()}>Erneut laden</Button>}
         </div>
       </div>
     );
@@ -135,7 +142,8 @@ function EinrichtungsGate({ children }) {
 }
 
 function ProtectedRoute({ children }) {
-  const { authenticated } = useAuth();
+  const { authenticated, abgemeldet } = useAuth();
+  const location = useLocation();
   if (authenticated === null) {
     return (
       <div className="flex items-center justify-center h-screen">
@@ -143,7 +151,7 @@ function ProtectedRoute({ children }) {
       </div>
     );
   }
-  if (!authenticated) return <Navigate to="/login" replace />;
+  if (!authenticated) return <Navigate to={abgemeldet ? '/login' : loginAdresse(location)} replace />;
   return children;
 }
 
@@ -162,7 +170,8 @@ function LesebereichGate({ children }) {
 }
 
 function AdminRoute({ children }) {
-  const { authenticated, isAdmin } = useAuth();
+  const { authenticated, abgemeldet, isAdmin } = useAuth();
+  const location = useLocation();
   if (authenticated === null) {
     return (
       <div className="flex items-center justify-center h-screen">
@@ -170,22 +179,32 @@ function AdminRoute({ children }) {
       </div>
     );
   }
-  if (!authenticated) return <Navigate to="/login" replace />;
+  if (!authenticated) return <Navigate to={abgemeldet ? '/login' : loginAdresse(location)} replace />;
   if (!isAdmin) return <Navigate to="/" replace />;
   return children;
 }
 
-export default function App() {
+// Anmeldeseite; angemeldet geht es sofort zur gewünschten Seite weiter.
+function LoginRoute() {
   const { authenticated } = useAuth();
+  const { search } = useLocation();
+  return authenticated ? <Navigate to={zielNachLogin(search)} replace /> : <LoginPage />;
+}
 
+// Adresse aus Discord-Nachrichten; entschieden wird in der Vergleichsansicht.
+function EntscheidungWeiterleitung() {
+  const { jobId } = useParams();
+  return <Navigate to={`/import/duplikat/${encodeURIComponent(jobId)}`} replace />;
+}
+
+export default function App() {
   return (
     <BrowserRouter>
       <StepUpDialog />
+      <IosApp />
       <SeitenMerker />
       <Routes>
-        <Route path="/login" element={
-          authenticated ? <Navigate to="/" replace /> : <LoginPage />
-        } />
+        <Route path="/login" element={<LoginRoute />} />
         <Route path="/" element={
           <ProtectedRoute>
             <EinrichtungsGate><LesebereichGate><AppShell /></LesebereichGate></EinrichtungsGate>
@@ -229,7 +248,7 @@ export default function App() {
           } />
           <Route path="backup" element={<Navigate to="/einstellungen?tab=backup" replace />} />
         </Route>
-        <Route path="entscheidung/:jobId" element={<DecisionPage />} />
+        <Route path="entscheidung/:jobId" element={<EntscheidungWeiterleitung />} />
         <Route path="einrichtung/:schritt" element={
           <AdminRoute><EinrichtungPage /></AdminRoute>
         } />

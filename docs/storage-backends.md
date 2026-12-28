@@ -176,6 +176,19 @@ du irgendwo sonst dein Passwort ändern musst.
 > verschlüsselten Backup. Zwei Unterschiede zu OneDrive: Der Zugriff lässt sich in der
 > Cloud jederzeit einzeln widerrufen, und der Server gehört möglicherweise dir.
 
+### Adresse oder Konto ändern
+
+Liegen bereits Dokumente im WebDAV-Speicher, fragt postbuch.net nach, bevor es
+eine andere Adresse oder einen anderen Benutzernamen übernimmt: Die Dokumente
+sind an diesen Server und dieses Konto gebunden. Zieht nur die Adresse um,
+bestätigst du mit **Es ist derselbe Server**. Zeigt das andere Konto dieselben
+Dateien, bestätigst du mit **Es sind dieselben Dateien**. Eine Anmeldung über den
+Browser mit einem anderen Konto wird abgewiesen, solange Dokumente dort liegen;
+die bisherige Verbindung bleibt dabei bestehen.
+
+Für einen echten Wechsel auf einen anderen Speicher ziehst du die Dokumente mit
+dem [Migrationsassistenten](#umzug-zwischen-den-dateiablagen) um.
+
 ### Unverschlüsselte Adressen
 
 `http://` statt `https://` behandelt postbuch.net abgestuft:
@@ -505,6 +518,11 @@ verschieben – zeigen dabei je einen eigenen Fortschrittsbalken mit
 Live-Zählstand. Der Umzug läuft auch dann im Hintergrund bis zum Ende weiter,
 wenn die Einstellungsseite währenddessen verlassen oder neu geladen wird.
 
+Findet postbuch.net dabei auffällig viele Dateien nicht, löst es keine
+Verknüpfung und meldet, dass die Ablage falsch eingebunden wirkt. Während ein
+[Umzug zwischen den Dateiablagen](#umzug-zwischen-den-dateiablagen) kopiert oder
+aufräumt, lässt sich der Wurzelordner nicht umziehen.
+
 ### Der postbuch.net-Papierkorb
 
 > [!IMPORTANT]
@@ -639,6 +657,11 @@ die offen, fehlerhaft oder erst halb übertragen sind, und überspringt alles,
 was im Ziel bereits mit passender Prüfsumme liegt – verglichen wird **immer**
 über die Prüfsumme, nie über Name oder Größe.
 
+Ist eine Dateiablage vorübergehend nicht erreichbar, hält der Lauf von selbst an.
+Die betroffenen Dokumente bleiben offen und werden beim Fortsetzen erneut
+versucht. Auch nach einem Neustart von postbuch.net steht ein unterbrochener Lauf
+auf „pausiert“ und lässt sich fortsetzen.
+
 Bleiben einzelne Dokumente liegen, erscheint eine **Restliste** mit Fehlertext
 und drei Möglichkeiten je Zeile: _Erneut_ versuchen, als _Ohne Datei_ markieren
 oder das Dokument löschen. Alternativ lässt sich der Lauf mit „Trotzdem
@@ -674,7 +697,8 @@ Fortschrittsbalken) – ein zweistufig bestätigter Schritt, der die Quelldateie
 nur in **`<postbuch.net-Wurzelverzeichnis>/_trash`** verschiebt, nicht löscht.
 Der Ordner wird [nicht automatisch geleert](#der-postbuchnet-papierkorb).
 Dateien, auf die noch eine offene Duplikat-Entscheidung oder ein
-Fehler-Dokument zeigt, bleiben liegen. „Jetzt nicht" verlässt den Assistenten,
+Fehler-Dokument zeigt, bleiben liegen. Lassen sich einzelne Dateien nicht
+verschieben, bleibt das Aufräumen offen und lässt sich wiederholen. „Jetzt nicht" verlässt den Assistenten,
 ohne etwas zu entscheiden – der Hinweisbanner im Dashboard bleibt bestehen und
 führt jederzeit hierher zurück. Wer das Aufräumen bewusst nie nachholen will,
 kann es über „Aufräumen dauerhaft überspringen" (mit eigener Rückfrage)

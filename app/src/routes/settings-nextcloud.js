@@ -28,7 +28,7 @@ import { appLog } from '../app-log.js';
 import { loadDynamicSettings } from '../config.js';
 import * as nextcloud from '../lib/storage/nextcloud.js';
 import {
-  flowStarten, flowStatus, flowAbbrechen,
+  flowStarten, flowStatus, flowAbbrechen, nextcloudHatDokumente, istAnderesKonto,
 } from '../service/nextcloud-login-flow.js';
 import { istPrivateAdresse, clientSafeError } from '../lib/net-guard.js';
 import dns from 'node:dns/promises';
@@ -42,6 +42,16 @@ async function setze(key, value) {
      ON CONFLICT (key) DO UPDATE SET value = $2::jsonb, updated_at = NOW()`,
     [key, JSON.stringify(value)],
   );
+}
+
+/** Liegen Dokumente in der Nextcloud, oder ist sie die aktive Ablage? */
+async function nextcloudInBenutzung(settings) {
+  if ((settings.storage_backend || 'onedrive') === 'nextcloud') return true;
+  return nextcloudHatDokumente();
+}
+
+function hostVon(adresse) {
+  try { return new URL(adresse).hostname; } catch { return null; }
 }
 
 async function loesche(...keys) {
@@ -104,7 +114,7 @@ router.get('/status', async (_req, res) => {
 // scheiterte jeder Download an der Pfadprüfung.
 
 router.put('/config', async (req, res) => {
-  const { baseUrl, allowInsecure, allowPrivateTargets } = req.body || {};
+  const { baseUrl, allowInsecure, allowPrivateTargets, bestaetigt } = req.body || {};
 
   if (typeof baseUrl !== 'string' || !baseUrl.trim()) {
     return res.status(400).json({ error: 'Bitte eine Server-Adresse angeben.' });
@@ -129,8 +139,8 @@ router.put('/config', async (req, res) => {
   if (url.protocol === 'http:' && !privat) {
     return res.status(400).json({
       error: 'Diese Adresse ist über das Internet erreichbar, aber nicht verschlüsselt. '
-        + 'Aus Sicherheitsgründen kann Postbuch sich so nicht verbinden. Richte für öffentlich '
-        + 'erreichbare Server ein gültiges https-Zertifikat ein — zum Beispiel kostenlos über Let\'s Encrypt.',
+        + 'Aus Sicherheitsgründen kann postbuch.net sich so nicht verbinden. Richte für öffentlich '
+        + 'erreichbare Server ein gültiges https-Zertifikat ein – zum Beispiel kostenlos über Let\'s Encrypt.',
     });
   }
   if (url.protocol === 'http:' && privat && allowInsecure !== true) {
@@ -142,6 +152,27 @@ router.put('/config', async (req, res) => {
 
   try {
     const normalisiert = `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+    const settings = await loadDynamicSettings();
+    const alteAdresse = String(settings.nextcloud_base_url || '');
+    const adresseNeu = !!alteAdresse && alteAdresse !== normalisiert;
+    if (adresseNeu) {
+      if (await nextcloudInBenutzung(settings)) {
+        // Die Dateien sind über die IDs des bisherigen Servers verknüpft. Ein
+        // anderer Server vergibt dieselben IDs für fremde Dateien.
+        if (bestaetigt !== true) {
+          return res.status(409).json({
+            code: 'SERVERWECHSEL',
+            error: `In der bisherigen Ablage (${alteAdresse}) liegen Dokumente. Die neue Adresse darf nur `
+              + 'gespeichert werden, wenn sie zu demselben Server mit denselben Dateien führt. Für einen '
+              + 'anderen Server ist der Speicherumzug da.',
+          });
+        }
+      } else if (hostVon(alteAdresse) !== url.hostname) {
+        // Zugangsdaten gehören zum alten Server und gehen nicht an einen fremden.
+        flowAbbrechen();
+        await loesche('nextcloud_username', 'nextcloud_app_password');
+      }
+    }
     await setze('nextcloud_base_url', normalisiert);
     await setze('nextcloud_allow_insecure', allowInsecure === true);
     if (allowPrivateTargets !== undefined) {
@@ -149,6 +180,7 @@ router.put('/config', async (req, res) => {
     }
     // Gepoolte Verbindungen und Pfad-Cache verwerfen — sie gehörten zur alten
     // Adresse.
+    if (adresseNeu) await nextcloud.resetVerbindung(alteAdresse);
     await nextcloud.resetVerbindung(normalisiert);
 
     appLog('INFO', 'nextcloud',
@@ -197,7 +229,7 @@ router.post('/login-flow/cancel', (req, res) => {
 // ── PUT /credentials — manueller Fallback ────────────────────────────────────
 
 router.put('/credentials', async (req, res) => {
-  const { username, appPassword } = req.body || {};
+  const { username, appPassword, bestaetigt } = req.body || {};
   if (typeof username !== 'string' || !username.trim()) {
     return res.status(400).json({ error: 'Bitte den Nextcloud-Benutzernamen angeben.' });
   }
@@ -209,6 +241,15 @@ router.put('/credentials', async (req, res) => {
   }
 
   try {
+    const settings = await loadDynamicSettings();
+    if (bestaetigt !== true && istAnderesKonto(settings.nextcloud_username, username)
+        && await nextcloudInBenutzung(settings)) {
+      return res.status(409).json({
+        code: 'KONTOWECHSEL',
+        error: `Die vorhandenen Dokumente gehören zum Konto „${settings.nextcloud_username}“. Ein anderes `
+          + 'Konto darf nur eingetragen werden, wenn es auf dieselben Dateien zugreift.',
+      });
+    }
     await setze('nextcloud_username', username.trim());
     await setze('nextcloud_app_password', appPassword);
     await nextcloud.resetVerbindung();

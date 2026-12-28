@@ -6,6 +6,7 @@ import { Pencil, Check, X, Trash2, Plus } from 'lucide-react';
 import { useMarkPaid, useSetZahlungen } from '@/hooks/usePostbuch';
 import { useUndoHistory } from '@/hooks/useUndoHistory';
 import { useAuth } from '@/hooks/useAuth';
+import { leseZahl } from '@/lib/betrag';
 
 function heute() {
   return new Date().toLocaleDateString('sv-SE');
@@ -15,14 +16,10 @@ function nurDatum(wert) {
   return wert ? String(wert).split('T')[0] : null;
 }
 
-/** Nimmt „1.234,56“, „1234,56“ und „1234.56“ an; null bei ungültiger Eingabe. */
+/** Betrag größer 0 mit höchstens zwei Nachkommastellen; sonst null. */
 function parseBetrag(text) {
-  let s = String(text ?? '').trim().replace(/\s|€/g, '');
-  if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
-  const n = Number(s);
-  return n > 0 ? n : null;
+  const n = leseZahl(text);
+  return n > 0 && n === Number(n.toFixed(2)) ? n : null;
 }
 
 function zuCent(wert) {

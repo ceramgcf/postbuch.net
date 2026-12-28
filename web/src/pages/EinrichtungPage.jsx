@@ -1505,8 +1505,8 @@ export default function EinrichtungPage() {
   const fortschritt = Math.round(((aktuell + 1) / SCHRITTE.length) * 100);
 
   return (
-    <div className="min-h-screen bg-linear-to-b from-muted/40 to-background">
-      <header className="sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
+    <div className="min-h-screen seiten-safe pb-safe bg-linear-to-b from-muted/40 to-background">
+      <header className="kopf-safe sticky top-0 z-20 border-b bg-background/85 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center gap-3 px-3 py-2.5 sm:px-6">
           <Logo size={34} />
           <div className="min-w-0">
@@ -1890,7 +1890,7 @@ function HintergrundEinrichtung({ lokal, embedding }) {
             </p>
             <p className="mt-1 text-sm text-muted-foreground">
               {haengt
-                ? `Seit über ${stunden <= 1 ? 'einer Stunde' : `${stunden} Stunden`} hat sich am Stand nichts geändert. Details stehen unter Einstellungen → Stack. Die KI-Einstellungen sind darunter wieder freigegeben: Du kannst weiter warten oder die KI anders einrichten, etwa mit einem Cloud-Anbieter.`
+                ? `Seit über ${stunden <= 1 ? 'einer Stunde' : `${stunden} Stunden`} hat sich am Stand nichts geändert. Details stehen unter Einstellungen → KI → Lokale KI. Die KI-Einstellungen sind darunter wieder freigegeben: Du kannst weiter warten oder die KI anders einrichten, etwa mit einem Cloud-Anbieter.`
                 : lokal
                   ? 'Bitte warte, bis das abgeschlossen ist. Die KI-Einstellungen erscheinen hier von selbst, sobald die lokale KI bereit ist – vorher gibt es nichts zu prüfen.'
                   : 'Bitte warte, bis das abgeschlossen ist, und prüfe erst danach die Einstellungen. Die Seite aktualisiert sich von selbst.'}
@@ -1925,13 +1925,15 @@ function HintergrundEinrichtung({ lokal, embedding }) {
 function EingebautesEmbedding({ pruefung, onChanged }) {
   const gewaehlt = pruefung?.embedding;
   const andereWahl = !!gewaehlt?.model && !pruefung?.embeddingEingebaut;
+  const vorgabe = pruefung?.embeddingVorgabe;
+  const modell = pruefung?.embeddingEingebaut ? gewaehlt?.model : vorgabe?.model;
 
   return (
     <div className="space-y-2">
       <p className="text-xs text-muted-foreground">
-        postbuch.net bringt einen eigenen Embedding-Dienst mit (Snowflake Arctic Embed M v2.0). Er
-        läuft im eigenen Stack, ohne Cloud und ohne laufende Kosten. Ein anderer Dienst lässt sich
-        später unter Einstellungen → KI → Embeddings wählen.
+        postbuch.net bringt einen eigenen Embedding-Dienst mit{vorgabe?.label ? `, auf diesem Gerät mit ${vorgabe.label}` : ''}. Er
+        läuft im eigenen Stack, ohne Cloud und ohne laufende Kosten. Ein anderes Modell oder ein
+        anderer Dienst lässt sich später unter Einstellungen → KI → Embeddings wählen.
       </p>
       {andereWahl ? (
         <Testergebnis status={pruefung.ok ? 'erfolg' : 'fehler'}>
@@ -1945,7 +1947,7 @@ function EingebautesEmbedding({ pruefung, onChanged }) {
           )}
           {/* Gewählt und betriebsbereit braucht keinen weiteren Knopf. */}
           {!(pruefung?.embeddingEingebaut && pruefung.ok) && (
-            <EingebauterEmbeddingDienst assistent gewaehlt={!!pruefung?.embeddingEingebaut} onGewaehlt={onChanged} />
+            <EingebauterEmbeddingDienst assistent gewaehlt={!!pruefung?.embeddingEingebaut} model={modell} onGewaehlt={onChanged} />
           )}
         </>
       )}

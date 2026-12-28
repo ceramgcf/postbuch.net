@@ -121,11 +121,12 @@ function drawBrand(doc, instanceName) {
  * @param {object}   [opts.akte]       - Akte-Metadaten (betreff, beschreibung, schlagwoerter, created_at, updated_at, notiz)
  * @param {Date}     [opts.exportedAt]
  * @param {string}   [opts.instanceName]
+ * @param {string[]} [opts.fehlend]    - postids, deren Datei nicht abrufbar war; das Deckblatt nennt sie
  * @returns {Promise<{ pdf: Buffer, rowBBoxes: Array<{pageIndex:number, x:number, y:number, w:number, h:number}> }>}
  *   rowBBoxes[i] entspricht docs[i]: Bounding-Box der Tabellenzeile im Deckblatt-PDF
  *   (PDFKit-Koordinaten: Ursprung oben-links, Y wächst nach unten).
  */
-export async function generateCoverPage({ docs, akte = null, exportedAt = new Date(), instanceName = '' }) {
+export async function generateCoverPage({ docs, akte = null, exportedAt = new Date(), instanceName = '', fehlend = [] }) {
   return new Promise((resolve, reject) => {
     const pdfDoc = new PDFDocument({ margin: 0, size: 'A4', autoFirstPage: true });
     const chunks = [];
@@ -160,6 +161,16 @@ export async function generateCoverPage({ docs, akte = null, exportedAt = new Da
         MARGIN, y, { width: CW },
       );
     y += 18;
+
+    if (fehlend.length > 0) {
+      const nummern = docs
+        .map((d, i) => (fehlend.includes(d.postid) ? `${i + 1} (${d.postid})` : null))
+        .filter(Boolean);
+      const gezeigt = nummern.slice(0, 40).join(', ') + (nummern.length > 40 ? ' …' : '');
+      const text = `Nicht enthalten, weil die Datei nicht abrufbar war: Nr. ${gezeigt}`;
+      pdfDoc.font(FONT_BOLD).fontSize(9).fillColor('#b91c1c').text(text, MARGIN, y, { width: CW });
+      y += pdfDoc.heightOfString(text, { width: CW }) + 8;
+    }
 
     // Separator
     pdfDoc.moveTo(MARGIN, y).lineTo(MARGIN + CW, y).lineWidth(0.5).strokeColor('#cccccc').stroke();

@@ -45,8 +45,9 @@ export function useZurueckZiel(aktiv, gehe) {
 // Simplified, robust sentinel approach:
 // - On first back: open dialog and push a sentinel state.
 // - On second back (sentinel popped): exit attempt.
+// - Ohne `beendbar` (iPhone: Apps beenden sich nicht selbst) bleibt es bei der Seite.
 // - Cancel removes the sentinel without re-opening the dialog.
-export function useBackButtonGuard({ enabled = true } = {}) {
+export function useBackButtonGuard({ enabled = true, beendbar = true } = {}) {
   const [showExitDialog, setShowExitDialog] = useState(false);
   const location = useLocation();
   const dialogOpenRef = useRef(false);
@@ -89,6 +90,8 @@ export function useBackButtonGuard({ enabled = true } = {}) {
         return;
       }
 
+      if (!beendbar) { ensureSentinel(); return; }
+
       if (!dialogOpenRef.current) {
         // First back: restore sentinel immediately to avoid navigation, then show dialog
         if (debug) console.log('[pwa-back] first back -> restore sentinel and show dialog');
@@ -112,7 +115,7 @@ export function useBackButtonGuard({ enabled = true } = {}) {
       window.removeEventListener('popstate', onPop);
       handlerRef.current = null;
     };
-  }, [enabled]);
+  }, [enabled, beendbar]);
 
   // On navigation, ensure sentinel is present for the new page and clear dialog state
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { leseEingabezahl, leseKalendertag } from '../lib/coerce.js';
 import { query, getClient } from '../db.js';
 import { uiLog } from '../log.js';
 import { requireAdmin } from '../middleware/auth.js';
@@ -285,9 +286,10 @@ router.post('/:id/buchungen', async (req, res) => {
     }
 
     const { datum, zweck, betrag, saldo_art } = req.body;
-    if (!datum) return res.status(400).json({ error: 'Datum ist erforderlich' });
+    if (!leseKalendertag(datum)) return res.status(400).json({ error: 'Ein gültiges Datum ist erforderlich' });
     if (!zweck || !zweck.trim()) return res.status(400).json({ error: 'Zweck ist erforderlich' });
-    if (betrag == null || isNaN(parseFloat(betrag))) return res.status(400).json({ error: 'Betrag ist erforderlich' });
+    const betragZahl = leseEingabezahl(betrag);
+    if (betragZahl === null || !Number.isFinite(betragZahl)) return res.status(400).json({ error: 'Betrag ist erforderlich' });
     if (!['positiv', 'negativ'].includes(saldo_art)) return res.status(400).json({ error: 'Saldo-Art muss positiv oder negativ sein' });
 
     // Verify saldo exists
@@ -299,12 +301,12 @@ router.post('/:id/buchungen', async (req, res) => {
     const result = await query(
       `INSERT INTO saldo_buchung_manuell (saldo_id, datum, zweck, betrag, saldo_art)
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [saldoId, datum, zweck.trim(), parseFloat(betrag), saldo_art]
+      [saldoId, datum, zweck.trim(), betragZahl, saldo_art]
     );
 
     res.status(201).json(result.rows[0]);
     uiLog('CREATE', 'saldo_buchung', String(result.rows[0].buchung_id),
-      `saldo ${saldoId}: ${zweck.trim().slice(0, 60)} ${betrag}`);
+      `saldo ${saldoId}: ${zweck.trim().slice(0, 60)} ${betragZahl}`);
   } catch (err) {
     console.error('POST /api/salden/:id/buchungen error:', err);
     res.status(500).json({ error: 'Interner Serverfehler' });
@@ -343,9 +345,16 @@ router.patch('/:id/buchungen/:buchungId', async (req, res) => {
         if (field === 'saldo_art' && !['positiv', 'negativ'].includes(req.body[field])) {
           return res.status(400).json({ error: 'Saldo-Art muss positiv oder negativ sein' });
         }
+        if (field === 'datum' && !leseKalendertag(req.body[field])) {
+          return res.status(400).json({ error: 'Ein gültiges Datum ist erforderlich' });
+        }
         if (field === 'betrag') {
+          const betragZahl = leseEingabezahl(req.body[field]);
+          if (betragZahl === null || !Number.isFinite(betragZahl)) {
+            return res.status(400).json({ error: 'Betrag ist erforderlich' });
+          }
           updates.push(`${field} = $${idx}`);
-          params.push(parseFloat(req.body[field]));
+          params.push(betragZahl);
         } else {
           updates.push(`${field} = $${idx}`);
           params.push(req.body[field]);

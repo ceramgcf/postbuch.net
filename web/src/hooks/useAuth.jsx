@@ -8,6 +8,8 @@ export function AuthProvider({ children }) {
   const [username, setUsername] = useState(null);
   const [role, setRole] = useState(null);
   const [lesebereich, setLesebereich] = useState('alle');
+  // Bewusst abgemeldet: Die nächste Anmeldung beginnt auf der Startseite.
+  const [abgemeldet, setAbgemeldet] = useState(false);
 
   // Nur ein echtes 401 heißt „nicht angemeldet“. Während eines Neustarts der App
   // (Neu-Build, Update) antwortet der Proxy mit 502/503 oder die Verbindung
@@ -50,6 +52,7 @@ export function AuthProvider({ children }) {
     // der App feststehen, sonst starten die globalen Abfragen der vollen Oberfläche.
     const check = data.role === 'lesezugriff' ? await api.auth.check().catch(() => null) : null;
     setLesebereich(check ? (check.lesebereich ?? 'alle') : (data.role === 'lesezugriff' ? 'eigene' : 'alle'));
+    setAbgemeldet(false);
     setAuthenticated(true);
     setUsername(data.username ?? null);
     setRole(data.role ?? null);
@@ -64,6 +67,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     await api.auth.logout();
+    setAbgemeldet(true);
     setAuthenticated(false);
     setUsername(null);
     setRole(null);
@@ -78,7 +82,7 @@ export function AuthProvider({ children }) {
   const istEingeschraenkt = role === 'lesezugriff' && lesebereich !== 'alle';
 
   return (
-    <AuthContext.Provider value={{ authenticated, username, role, canWrite, isAdmin, istEingeschraenkt, login, anmeldungUebernehmen, logout }}>
+    <AuthContext.Provider value={{ authenticated, abgemeldet, username, role, canWrite, isAdmin, istEingeschraenkt, login, anmeldungUebernehmen, logout }}>
       {children}
     </AuthContext.Provider>
   );

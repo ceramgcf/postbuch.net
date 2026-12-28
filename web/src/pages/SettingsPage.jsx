@@ -39,6 +39,7 @@ import UpdateCard from '@/components/settings/UpdateCard';
 import { ScannerFreigabe, ErreichbarkeitCard } from '@/components/settings/FreigabeSchalter';
 import ZugangVonAussenCard from '@/components/settings/ZugangVonAussenCard';
 import StackCard from '@/components/settings/StackCard';
+import LokaleKiCard from '@/components/settings/LokaleKiCard';
 import EmpfehlungenCard from '@/components/settings/EmpfehlungenCard';
 import DebugModusCard from '@/components/settings/DebugModusCard';
 import EtikettQrCard from '@/components/settings/EtikettQrCard';
@@ -2269,6 +2270,7 @@ function KITab() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['settings'] });
       qc.invalidateQueries({ queryKey: ['cloudfrei-check'] });
+      qc.invalidateQueries({ queryKey: ['updates-stack'] });
       qc.invalidateQueries({ queryKey: ['ai-health-admin'] });
       refetchHealth();
       setModelValues({});
@@ -2322,12 +2324,15 @@ function KITab() {
         <ClaudeSubscriptionCard health={health} settings={settings} settingsLoading={settingsLoading} refetchHealth={refetchHealth} />
       )}
 
+      {/* Sprachmodell auf diesem Rechner; Ausschalten und Entfernen im Reiter „Stack“. */}
+      <LokaleKiCard />
+
       {/* Empfehlungen VOR der Modell-Konfiguration: wer die Klassen einstellt,
           soll die Empfehlung sehen, bevor er von Hand wählt – nicht danach. */}
       <EmpfehlungenCard />
 
       {/* Model configuration */}
-      <Card>
+      <Card id="modell-konfiguration" className="scroll-mt-4">
         <CardHeader className="pb-3">
           <div className="flex items-center gap-2">
             <Bot className="h-5 w-5 text-primary" />
@@ -2513,9 +2518,9 @@ function SystemPromptsCard() {
       </CardContent>
 
       {open && createPortal(
-        <div className="fixed inset-0 z-[1000] isolate flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[1000] isolate flex items-center justify-center dialog-safe">
           <div className="fixed inset-0 bg-foreground/30 backdrop-blur-sm" onClick={() => setOpen(false)} />
-          <div role="dialog" aria-modal="true" className="relative z-10 flex w-full max-w-4xl max-h-[88vh] flex-col rounded-xl bg-background shadow-2xl border border-border/60 animate-in fade-in">
+          <div role="dialog" aria-modal="true" className="relative z-10 flex w-full max-w-4xl max-h-[min(88vh,100%)] flex-col rounded-xl bg-background shadow-2xl border border-border/60 animate-in fade-in">
             <div className="flex items-center justify-between gap-3 border-b border-border/60 px-5 py-3.5">
               <div className="flex items-center gap-2 min-w-0">
                 <FileText className="h-5 w-5 text-primary flex-shrink-0" />
@@ -2815,7 +2820,7 @@ function DuplicateDetectionCard({ settings, settingsLoading }) {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (threshold !== null) await api.settings.update('duplicate_embedding_threshold', threshold);
-      if (fristStd  !== null) await api.settings.update('duplicate_decision_timeout_min', Math.max(1, Math.round(fristStd)) * 60);
+      if (fristStd  !== null) await api.settings.update('duplicate_decision_timeout_min', Math.min(720, Math.max(1, Math.round(fristStd))) * 60);
       if (ki        !== null) await api.settings.update('duplicate_ki_pruefung', ki);
     },
     onSuccess: () => {
@@ -3732,7 +3737,7 @@ const PUSH_CATEGORY_DEFS = [
   { key: 'push_error',          label: 'Verarbeitungsfehler',     icon: AlertOctagon,  description: 'Wenn die Pipeline ein Dokument nicht verarbeiten konnte' },
   { key: 'push_duplicate',      label: 'Duplikat-Verdacht',       icon: Copy,          description: 'Wenn ein möglicher Duplikat-Eintrag gefunden wurde oder aufgelöst wird' },
   { key: 'push_wiedervorlage',  label: 'Wiedervorlagen',          icon: CalendarClock, description: 'Tägliche Erinnerung an fällige Wiedervorlagen' },
-  { key: 'push_payment',        label: 'Zahlungsfälligkeiten',    icon: Euro,          description: 'Tägliche Erinnerung an unbezahlte Rechnungen vor Fälligkeit' },
+  { key: 'push_payment',        label: 'Zahlungsfälligkeiten',    icon: Euro,          description: 'Tägliche Erinnerung an unbezahlte Rechnungen vor Fälligkeit und bei Überfälligkeit' },
 ];
 
 function BenachrichtigungenTab() {
@@ -4230,7 +4235,7 @@ function BenachrichtigungenTab() {
                       <div className="min-w-0">
                         <p className="text-sm font-medium flex items-center gap-2"><CalendarClock className="h-3.5 w-3.5 text-muted-foreground" />Vorlaufzeit Zahlungserinnerung</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          Wie viele Tage vor Fälligkeit möchtest du an Zahlungen erinnert werden? (0 = am Fälligkeitstag, max. 60). Gilt nur für Zahlungen – Wiedervorlagen werden immer am Tag der WV gesendet.
+                          Wie viele Tage vor Fälligkeit möchtest du an Zahlungen erinnert werden? (0 = am Fälligkeitstag, max. 60). Überfällige Rechnungen werden jeden Tag gemeldet. Gilt nur für Zahlungen – Wiedervorlagen werden ab dem Tag der WV gemeldet.
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">

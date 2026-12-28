@@ -24,6 +24,23 @@ Generator übergangen. Zum Release wird seine Überschrift durch
 
 ---
 
+## 3.2.0 – 2026-12-28
+
+- Lokale KI: Neues Modell Glimmer 1.5 für Grafikkarten ab 12 GB. Es liest genauer, braucht aber länger. Gemma bleibt die schnelle Wahl, gewechselt wird unter Einstellungen → KI.
+- Lokale KI: Downloads überstehen langsame Leitungen und Neustarts. Dokumente warten, bis das Modell bereit ist.
+- Mistral AI ist fest eingebaut und rechnet in der EU. Die Modellempfehlungen sind auf aktuellem Stand.
+- Suche: Voyage 4 Nano findet in deutschen Dokumenten besser und ist ab 2 GB RAM Vorgabe für neue Installationen. Bestehende erhalten einen Hinweis und wechseln nur auf Wunsch.
+- iPhone-App: Bedienelemente liegen frei von Statusleiste und Home-Balken, Downloads lassen sich in Dateien sichern, und nach Updates bietet die App das Neuladen an.
+- Erinnerungen: Überfällige Rechnungen werden täglich gemeldet, bis sie bezahlt sind, für jede Person unabhängig.
+- Abrechnung: Bescheide werden zuverlässiger zugeordnet, und Sammelperioden folgen, wenn sich die behandelte Person einer Rechnung ändert.
+- Erkennung: Beträge, Datum und IBAN werden strenger geprüft. Eine falsch gelesene IBAN bleibt leer, statt falsch übernommen zu werden.
+- Scannen und PDFs: Lange Stapel, unterbrochene Übergaben und beschädigte oder geschützte PDFs werden zuverlässig verarbeitet.
+- Dateiablage: Umzug, Wiederherstellung und von außen verschobene Dateien sind robuster, bei OneDrive, Nextcloud und ownCloud.
+- Backup: Das Dashboard warnt, wenn die automatische Sicherung länger als einen Tag ausbleibt.
+- Personen: Kurz- und Anmeldenamen dürfen Umlaute, ß und Akzente enthalten.
+- Installation unter Windows: läuft ohne Hänger durch und zeigt bei längeren Schritten, dass es weitergeht.
+- Dazu viele kleinere Korrekturen, etwa bei Büroassistent, Export, Duplikaten und Benachrichtigungen.
+
 ## 3.1.0 – 2026-12-21
 
 - Neu: Zugang von außen ohne VPN über einen Cloudflare-Tunnel mit eigener Domain und Einmal-Code per E-Mail. Komplett in den Einstellungen einrichtbar, Freigabe je Person.

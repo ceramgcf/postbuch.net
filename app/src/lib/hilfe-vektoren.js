@@ -6,7 +6,9 @@
  * Instanz muss die Hilfe dann nicht selbst einbetten: Auf einem Raspberry Pi
  * wären das einige Minuten Volllast direkt nach der Installation.
  *
- * Format von app/hilfe-vektoren.json:
+ * Je Vorgabemodell gibt es eine Datei: app/hilfe-vektoren.json (Arctic) und
+ * app/hilfe-vektoren-voyage.json (Voyage 4 Nano). Die Signatur entscheidet,
+ * welche greift. Format:
  *   { "format": 1, "signatur": "<embedding_signature>", "dim": 768,
  *     "abschnitte": { "<inhalt_hash>": "<float16 little-endian als Hex>" } }
  *
@@ -23,7 +25,9 @@
 import { readFile } from 'node:fs/promises';
 import { toVectorLiteral } from './embedding.js';
 
-export const HILFE_VEKTOREN_DATEI = process.env.POSTBUCH_HILFE_VEKTOREN || '/app/hilfe-vektoren.json';
+export const HILFE_VEKTOREN_DATEIEN = process.env.POSTBUCH_HILFE_VEKTOREN
+  ? [process.env.POSTBUCH_HILFE_VEKTOREN]
+  : ['/app/hilfe-vektoren.json', '/app/hilfe-vektoren-voyage.json'];
 const FORMAT = 1;
 
 /** Vektor → Hex-Zeichenkette aus float16-Werten (little-endian). */
@@ -53,14 +57,14 @@ export function vektorDatei(signatur, dim, abschnitte) {
   return { format: FORMAT, signatur, dim, abschnitte: sortiert };
 }
 
-let cache = null;
+const cache = new Map(); // Datei → Inhalt oder null
 
 /**
- * Liest die mitgelieferte Datei einmal je Prozess. Fehlt sie oder ist sie
+ * Liest eine mitgelieferte Datei einmal je Prozess. Fehlt sie oder ist sie
  * unbrauchbar, gibt es schlicht keine vorberechneten Vektoren.
  */
 async function ladeDatei(datei) {
-  if (cache?.datei === datei) return cache.inhalt;
+  if (cache.has(datei)) return cache.get(datei);
   let inhalt = null;
   try {
     const roh = JSON.parse(await readFile(datei, 'utf8'));
@@ -74,7 +78,7 @@ async function ladeDatei(datei) {
   } catch (err) {
     if (err.code !== 'ENOENT') console.warn(`[hilfe-vektoren] ${datei} nicht lesbar: ${err.message}`);
   }
-  cache = { datei, inhalt };
+  cache.set(datei, inhalt);
   return inhalt;
 }
 
@@ -83,9 +87,13 @@ async function ladeDatei(datei) {
  * `(inhaltHash) → halfvec-Literal | null`. Passt die Signatur nicht, liefert
  * er immer null.
  */
-export async function vorberechneteHilfevektoren(signatur, { datei = HILFE_VEKTOREN_DATEI } = {}) {
-  const inhalt = await ladeDatei(datei);
-  if (!inhalt || inhalt.signatur !== signatur) return () => null;
+export async function vorberechneteHilfevektoren(signatur, { dateien = HILFE_VEKTOREN_DATEIEN } = {}) {
+  let inhalt = null;
+  for (const datei of dateien) {
+    const i = await ladeDatei(datei);
+    if (i?.signatur === signatur) { inhalt = i; break; }
+  }
+  if (!inhalt) return () => null;
   return (inhaltHash) => {
     const hex = Object.hasOwn(inhalt.abschnitte, inhaltHash) ? inhalt.abschnitte[inhaltHash] : null;
     const vec = hex ? dekodiereVektor(hex, inhalt.dim) : null;
@@ -95,5 +103,5 @@ export async function vorberechneteHilfevektoren(signatur, { datei = HILFE_VEKTO
 
 /** Nur für Tests: Cache verwerfen. */
 export function _cacheLeeren() {
-  cache = null;
+  cache.clear();
 }

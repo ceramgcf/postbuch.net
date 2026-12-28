@@ -49,7 +49,7 @@ import { importArchive, pruefeArchiv } from '../service/archive-importer.js';
 import { schlageZuordnungVor } from '../lib/personen-abgleich.js';
 import { query } from '../db.js';
 import { replacePdf } from '../service/document-replace.js';
-import { setPendingReplace, clearPendingReplace } from '../service/replace-registry.js';
+import { reserviereErsetzung, koppleDatei } from '../service/replace-registry.js';
 import { setPendingHinweis } from '../service/hinweis-registry.js';
 import * as tracker from '../jobs/tracker.js';
 import { loadDynamicSettings } from '../config.js';
@@ -112,7 +112,7 @@ async function getScannerCapabilities() {
  * passendem Status. Gibt true zurück, wenn die Antwort an den Client gesendet
  * wurde (also immer — die Funktion respondet selbst).
  */
-async function proxyScannerCall(req, res, { sichtbar = false, stapelId = null } = {}) {
+async function proxyScannerCall(req, res, { sichtbar = false, stapelId = null, ersetzenKennung = null } = {}) {
   const { endpoint, dpi, mode, size } = req.body || {};
 
   if (!endpoint || !ALLOWED_SCAN_ENDPOINTS.has(endpoint)) {
@@ -167,6 +167,7 @@ async function proxyScannerCall(req, res, { sichtbar = false, stapelId = null } 
   }
 
   if (stapelId) params.set('stapel', stapelId);
+  if (ersetzenKennung) params.set('ersetzen', ersetzenKennung);
   const qs = params.toString();
   const pfad = `/scan/${endpoint}${qs ? '?' + qs : ''}`;
 
@@ -339,32 +340,28 @@ async function scanneStapel(req, res, endpoint, userHinweis) {
 }
 
 // POST /api/import/scan-replace — Scan auslösen, dessen Ergebnis das PDF eines
-// existierenden Postbuch-Eintrags ersetzt. Setzt VOR dem Scanner-Aufruf einen
-// "Pending Replace"-Marker, der später vom /webhooks/scan-registered konsumiert
-// wird, sodass der scan-complete-Webhook das fertige PDF in `replacePdf()`
-// statt in die normale Pipeline routet.
+// existierenden Postbuch-Eintrags ersetzt. Der Scan-Dienst bekommt eine Kennung
+// mit und schreibt sie in den Dateinamen; daran erkennen die Webhooks den
+// Ersetzen-Scan und leiten sein PDF in `replacePdf()` statt in die Pipeline
+// (service/replace-registry.js).
 const POSTID_RE = /^P\d{6}$/;
 router.post('/scan-replace', async (req, res) => {
   const { postid } = req.body || {};
   if (!postid || !POSTID_RE.test(postid)) {
     return res.status(400).json({ error: 'Ungültige oder fehlende PostID' });
   }
-  if (STAPEL_SCAN_ENDPOINTS.has(req.body?.endpoint)) {
+  const endpoint = req.body?.endpoint;
+  if (STAPEL_SCAN_ENDPOINTS.has(endpoint) || String(endpoint || '').startsWith('adf/batch/')) {
     return res.status(400).json({ error: 'Beim Ersetzen ist kein Dokumentenstapel möglich.' });
   }
-  setPendingReplace(postid);
+  const kennung = reserviereErsetzung(postid);
   appLog('INFO', 'import', `Scanner-Replace vorbereitet für ${postid}`,
     { entity: 'postbuch', entityId: postid });
 
   try {
-    const ok = await proxyScannerCall(req, res);
-    if (!ok) {
-      // Bei Validierungs- oder Scanner-Fehlern Reservierung wieder freigeben,
-      // damit der nächste Scan nicht versehentlich als Replace verarbeitet wird.
-      clearPendingReplace();
-    }
+    const ok = await proxyScannerCall(req, res, { ersetzenKennung: kennung });
+    if (ok && req._scannedFile) koppleDatei(req._scannedFile, kennung);
   } catch (err) {
-    clearPendingReplace();
     console.error('POST /api/import/scan-replace error:', err);
     appLog('ERROR', 'import', `Scanner-Replace-Proxy-Fehler: ${err.message}`,
       { entity: 'postbuch', entityId: postid });

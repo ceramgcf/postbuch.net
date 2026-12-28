@@ -33,9 +33,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { Dialog, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Binary, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { EINGEBAUT_ID } from '@/lib/embedding-eingebaut';
+import { useSprungziel } from '@/hooks/useSprungziel';
 import EingebauterEmbeddingDienst from './EingebauterEmbeddingDienst';
 
 export default function EmbeddingCard({ providers, onChanged }) {
+  useSprungziel('embeddings');
   const qc = useQueryClient();
   const [providerId, setProviderId] = useState('');
   const [model, setModel] = useState('');
@@ -207,7 +209,7 @@ export default function EmbeddingCard({ providers, onChanged }) {
   });
 
   return (
-    <Card>
+    <Card id="embeddings" className="scroll-mt-4">
       <CardHeader className="pb-3">
         <div className="flex items-center gap-2">
           <Binary className="h-5 w-5 text-primary" />

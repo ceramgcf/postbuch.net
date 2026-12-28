@@ -78,6 +78,7 @@ import {
 } from './storage-setup.js';
 import { istUmzugAktiv } from './storage-relocate.js';
 import { oeffneSichereDokumentloeschung } from './document-delete-protection.js';
+import { istBestaetigterDateiFehlt } from './storage-missing.js';
 
 // Erlaubte Statuswerte. Bewusst hier und nicht als CHECK-Constraint: ein CHECK
 // in einem idempotenten Vollschema erzwingt DROP+ADD gegen die Live-DB, sobald
@@ -156,6 +157,16 @@ export async function getRun(runId) {
   );
   if (r.rows.length === 0) return null;
   const run = r.rows[0];
+  if (run.status === 'laeuft' && _aktiverLauf !== runId) {
+    // Ein Neustart hat den Lauf unterbrochen: Er arbeitet nicht mehr, ist aber
+    // fortsetzbar.
+    await pool.query(
+      `UPDATE postbuch._storage_migration_runs SET status = 'pausiert', updated_at = NOW()
+        WHERE id = $1 AND status = 'laeuft'`,
+      [runId]
+    );
+    run.status = 'pausiert';
+  }
   const counts = await pool.query(
     `SELECT status, count(*)::int AS n FROM postbuch._storage_migration_items
       WHERE run_id = $1 GROUP BY status`,
@@ -208,7 +219,7 @@ export async function getRestliste(runId, limit = 500) {
 export async function getOffenenLauf() {
   const r = await pool.query(
     `SELECT id FROM postbuch._storage_migration_runs
-      WHERE status IN ('vorbereitet','trockenlauf','laeuft','pausiert','abgeschlossen','abgeschlossen_mit_resten')
+      WHERE status IN ('vorbereitet','trockenlauf','laeuft','pausiert','fehler','abgeschlossen','abgeschlossen_mit_resten')
       ORDER BY created_at DESC LIMIT 1`
   );
   return r.rows[0] ? getRun(r.rows[0].id) : null;
@@ -225,7 +236,7 @@ export async function getOffenenLauf() {
 export async function umzugSperrtOrdnerwechsel() {
   const r = await pool.query(
     `SELECT 1 FROM postbuch._storage_migration_runs
-      WHERE status IN ('laeuft','pausiert','abgeschlossen','abgeschlossen_mit_resten')
+      WHERE status IN ('laeuft','pausiert','fehler','abgeschlossen','abgeschlossen_mit_resten')
         AND cleaned_at IS NULL
         AND 'lokal' IN (src_backend, dst_backend)
       LIMIT 1`
@@ -240,7 +251,7 @@ async function findeOffenenLaufFuerPaar(src, dst) {
   const r = await pool.query(
     `SELECT id FROM postbuch._storage_migration_runs
       WHERE src_backend = $1 AND dst_backend = $2
-        AND status IN ('vorbereitet','trockenlauf','laeuft','pausiert','abgeschlossen','abgeschlossen_mit_resten')
+        AND status IN ('vorbereitet','trockenlauf','laeuft','pausiert','fehler','abgeschlossen','abgeschlossen_mit_resten')
         AND cleaned_at IS NULL
       ORDER BY created_at DESC LIMIT 1`,
     [src, dst]
@@ -307,6 +318,9 @@ export async function bereiteZielVor(backend, rootPath = 'postbuch') {
  * Legt für eine Zeile ein Migrations-Item an. Trockenlauf UND Nachzügler-
  * Aufnahme teilen sich diese Logik — Quelle→Ziel bleibt ein Parameter, kein
  * zweiter Codepfad (siehe Kopfkommentar der Datei).
+ *
+ * Ein erneuter Trockenlauf aktualisiert Einträge, für die noch nichts kopiert
+ * wurde: Zielordner und Quelldatei können sich seither geändert haben.
  */
 async function itemAnlegen(runId, src, dst, srcAdapter, settings, row) {
   let status = 'offen';
@@ -328,10 +342,16 @@ async function itemAnlegen(runId, src, dst, srcAdapter, settings, row) {
     `INSERT INTO postbuch._storage_migration_items
        (run_id, postid, src_id, src_link, src_name, dst_folder_id, sha256, status)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-     ON CONFLICT (run_id, postid) DO NOTHING`,
+     ON CONFLICT (run_id, postid) DO UPDATE
+       SET src_id = EXCLUDED.src_id, src_link = EXCLUDED.src_link, src_name = EXCLUDED.src_name,
+           dst_folder_id = EXCLUDED.dst_folder_id, sha256 = EXCLUDED.sha256,
+           status = EXCLUDED.status, fehler_text = NULL, updated_at = NOW()
+     WHERE _storage_migration_items.dst_id IS NULL
+       AND _storage_migration_items.status IN ('offen', 'kein_zielordner', 'ohne_datei')
+     RETURNING (xmax = 0) AS neu`,
     [runId, row.postid, row.storage_id, row.link, srcName, dstFolderId, row.sha256, status]
   );
-  return { status, inserted: ins.rowCount > 0 };
+  return { status, inserted: ins.rows[0]?.neu === true };
 }
 
 /**
@@ -376,7 +396,7 @@ export async function trockenlauf({ src, dst }) {
   const bestehender = await findeOffenenLaufFuerPaar(src, dst);
   let runId;
   if (bestehender) {
-    if (!['vorbereitet', 'trockenlauf'].includes(bestehender.status)) {
+    if (!['vorbereitet', 'trockenlauf'].includes(bestehender.status) && !(await nurGezaehlt(bestehender))) {
       const e = new Error(
         `Für ${src} → ${dst} läuft bereits ein Migrationslauf (Status: ${bestehender.status}).`
       );
@@ -417,6 +437,19 @@ export async function trockenlauf({ src, dst }) {
   });
 }
 
+/** Ruht der Lauf, ohne dass je ein Dokument übertragen werden sollte? */
+async function nurGezaehlt(run) {
+  if (!['pausiert', 'fehler'].includes(run.status)) return false;
+  const r = await pool.query(
+    `SELECT 1 FROM postbuch._storage_migration_items
+      WHERE run_id = $1
+        AND (versuche > 0 OR dst_id IS NOT NULL OR status NOT IN ('offen', 'kein_zielordner', 'ohne_datei'))
+      LIMIT 1`,
+    [run.id]
+  );
+  return r.rowCount === 0;
+}
+
 async function fuehreTrockenlaufAus({ runId, jobId, src, dst, settings, istWeg }) {
   try {
     const rows = (await pool.query(
@@ -435,9 +468,9 @@ async function fuehreTrockenlaufAus({ runId, jobId, src, dst, settings, istWeg }
 
     for (const row of rows) {
       if (_abbruchAngefordert || istWeg()) {
-        await updateRun(runId, { status: 'pausiert' });
+        await updateRun(runId, { status: 'vorbereitet' });
         tracker.complete(jobId, { pausiert: true, gezaehlt });
-        appLog('INFO', 'storage-migration', `Trockenlauf ${runId} pausiert bei ${gezaehlt}/${rows.length}`);
+        appLog('INFO', 'storage-migration', `Trockenlauf ${runId} angehalten bei ${gezaehlt}/${rows.length}`);
         return;
       }
       const { status } = await itemAnlegen(runId, src, dst, srcAdapter, settings, row);
@@ -464,7 +497,7 @@ async function fuehreTrockenlaufAus({ runId, jobId, src, dst, settings, istWeg }
       bleibtZurueck: fremd,
       nichtErfasst,
     };
-    await updateRun(runId, { status: 'trockenlauf', stats: JSON.stringify(stats) });
+    await updateRun(runId, { status: 'trockenlauf', stats: JSON.stringify(stats), error_message: null });
     tracker.setStep(jobId, rows.length, `Fertig: ${bereit} bereit`);
     tracker.complete(jobId, stats);
 
@@ -473,7 +506,7 @@ async function fuehreTrockenlaufAus({ runId, jobId, src, dst, settings, istWeg }
       (nichtErfasst > 0 ? `, ${nichtErfasst} zwischenzeitlich neu hinzugekommen` : ''));
   } catch (err) {
     appLog('ERROR', 'storage-migration', `Trockenlauf ${runId} fehlgeschlagen: ${err.message}`);
-    await updateRun(runId, { status: 'fehler', error_message: sichererFehler(err) }).catch(() => {});
+    await updateRun(runId, { status: 'vorbereitet', error_message: sichererFehler(err) }).catch(() => {});
     tracker.fail(jobId, sichererFehler(err));
   } finally {
     _abbruchAngefordert = false;
@@ -537,6 +570,17 @@ async function zaehleFremdreferenzen(src) {
 // getRun() darüber `laeuftGerade` je Lauf beantworten kann.
 let _aktiverLauf = null;
 
+/** Zählt, kopiert, räumt oder baut gerade ein Speicherumzug zurück? */
+export function istSpeicherumzugAktiv() {
+  return _aktiverLauf !== null;
+}
+
+function pruefeKeinDokumentumzug() {
+  if (!istUmzugAktiv()) return;
+  const e = new Error('Es läuft gerade ein Dokumentumzug innerhalb der Ablage – bitte warten.');
+  e.statusCode = 409; throw e;
+}
+
 /**
  * Reserviert den globalen Migrations-Advisory-Lock für die Dauer von `fn` und
  * setzt währenddessen `_aktiverLauf`. Von starteLauf() UND rolleLaufZurueck()
@@ -553,6 +597,7 @@ let _aktiverLauf = null;
  * synchronen Rückbau direkt am Ende des Aufrufs — deshalb kein `finally` hier.
  */
 async function mitMigrationsLock(runId, fn) {
+  pruefeKeinDokumentumzug();
   if (_aktiverLauf) {
     const e = new Error('Es läuft bereits eine Migration.'); e.statusCode = 409; throw e;
   }
@@ -597,6 +642,7 @@ async function mitMigrationsLock(runId, fn) {
   _aktiverLauf = runId;
 
   try {
+    pruefeKeinDokumentumzug();   // erneut: seit der ersten Prüfung lagen awaits
     return await fn({ freigeben, istWeg: () => verbindungWeg });
   } catch (err) {
     await freigeben();
@@ -613,9 +659,6 @@ export async function starteLauf(runId) {
   if (!run) { const e = new Error('Lauf nicht gefunden'); e.statusCode = 404; throw e; }
   if (['abgeschlossen', 'abgebrochen'].includes(run.status)) {
     const e = new Error('Dieser Lauf ist bereits beendet.'); e.statusCode = 409; throw e;
-  }
-  if (istUmzugAktiv()) {
-    const e = new Error('Es läuft gerade ein Dokumentumzug innerhalb der Ablage – bitte warten.'); e.statusCode = 409; throw e;
   }
 
   return mitMigrationsLock(runId, async ({ freigeben, istWeg }) => {
@@ -771,7 +814,7 @@ async function migriereEine({ runId, postid, src, dst, srcAdapter, dstAdapter, s
 
     // Aktueller DB-Zustand ist autoritativ, nicht der beim Trockenlauf erfasste.
     const row = (await pool.query(
-      `SELECT p.storage_id, p.storage_backend, p.sha256, p.art::text AS art, p.lebensbereich, p.dokumentart,
+      `SELECT p.storage_id, p.storage_filename, p.link, p.storage_backend, p.sha256, p.art::text AS art, p.lebensbereich, p.dokumentart,
               p.familienmitglied, p.briefdatum, p.richtung::text AS richtung,
               ${behandeltePersonSql('p')} AS behandelte_person
          FROM postbuch.postbuch p WHERE p.postid = $1`, [postid]
@@ -787,10 +830,13 @@ async function migriereEine({ runId, postid, src, dst, srcAdapter, dstAdapter, s
       return true;
     }
 
+    // Rückbau und Aufräumen arbeiten mit src_*: Sie müssen die Datei
+    // beschreiben, die jetzt kopiert wird, nicht die beim Trockenlauf erfasste.
     await pool.query(
       `UPDATE postbuch._storage_migration_items
-          SET versuche = versuche + 1, updated_at = NOW()
-        WHERE run_id = $1 AND postid = $2`, [runId, postid]
+          SET versuche = versuche + 1, src_id = $3, src_name = $4, src_link = $5, updated_at = NOW()
+        WHERE run_id = $1 AND postid = $2`,
+      [runId, postid, row.storage_id, row.storage_filename, row.link]
     );
 
     // ── 1. Quelle laden und verifizieren ────────────────────────────────────
@@ -798,7 +844,9 @@ async function migriereEine({ runId, postid, src, dst, srcAdapter, dstAdapter, s
     try {
       buf = await srcAdapter.download(row.storage_id);
     } catch (err) {
-      appLog('WARN', 'storage-migration', `${postid}: Quelle nicht ladbar: ${err.message}`);
+      // Eine Störung der Ablage ist kein Beleg, dass die Datei fehlt.
+      if (!istBestaetigterDateiFehlt(err)) throw err;
+      appLog('WARN', 'storage-migration', `${postid}: Quelldatei fehlt: ${err.message}`);
       await updateItem(runId, postid, { status: 'quelle_fehlt', fehler_text: sichererFehler(err) });
       return false;
     }
@@ -815,7 +863,7 @@ async function migriereEine({ runId, postid, src, dst, srcAdapter, dstAdapter, s
     }
 
     const srcMeta = await srcAdapter.getMeta(row.storage_id).catch(() => ({}));
-    const wunschName = srcMeta.name || it.src_name || `${postid}.pdf`;
+    const wunschName = srcMeta.name || row.storage_filename || `${postid}.pdf`;
 
     // ── 2. Bereits am Ziel? (Resume-Skip, immer per sha256) ─────────────────
     let ziel = null;
@@ -971,7 +1019,10 @@ async function pruefeZiel(dstAdapter, dstId, hash) {
     if (sha256Hex(buf) !== hash) return null;
     const meta = await dstAdapter.getMeta(dstId).catch(() => ({}));
     return { webUrl: meta.webUrl || null, name: meta.name || null };
-  } catch {
+  } catch (err) {
+    // Nur eine wirklich fehlende Kopie wird neu angelegt; bei einer Störung
+    // entstünde sonst eine zweite.
+    if (!istBestaetigterDateiFehlt(err)) throw err;
     return null;
   }
 }
@@ -1131,6 +1182,8 @@ export async function schalteBackendUm(ziel) {
     e.statusCode = 409; throw e;
   }
 
+  pruefeKeinDokumentumzug();
+
   const settings = await loadDynamicSettings();
   const ordner = getFolders(settings, ziel);
   if (!ordner.inbox) {
@@ -1233,7 +1286,7 @@ export async function ermittleNachzuegler(runId) {
  * Advisory-Lock und Pipeline-Pause während des Kopierens.
  *
  * Nur erlaubt, solange die Quelle dieses Laufs noch nicht aufgeräumt ist:
- * raeumeQuelleAuf() lässt sich pro Lauf nur EINMAL ausführen (cleaned_at).
+ * raeumeQuelleAuf() ist nach vollständigem Aufräumen gesperrt (cleaned_at).
  * Nachzügler in einen bereits geräumten Lauf zu hängen, entzöge ihren
  * Quelldateien für immer den Aufräumen-Schritt. Ist die Quelle schon geräumt,
  * ist ein neuer Trockenlauf der richtige Weg — der kollidiert nicht mit der
@@ -1316,6 +1369,7 @@ export async function aufraeumenVorschau(runId) {
        JOIN postbuch.postbuch p ON p.postid = i.postid
       WHERE i.run_id = $1
         AND i.status = 'fertig'
+        AND i.geraeumt_at IS NULL
         AND i.src_id IS NOT NULL
         AND i.dst_id IS NOT NULL
         AND p.storage_backend = $2
@@ -1405,6 +1459,21 @@ export async function raeumeQuelleAuf(runId, erwarteteAnzahl) {
   });
 }
 
+/** Quelldatei in den _trash; eine bereits entfernte gilt als geräumt. */
+async function raeumeQuelldatei(srcAdapter, { src_id: srcId, postid }) {
+  try {
+    await srcAdapter.moveToTrash(srcId, `[Migriert] ${postid}.pdf`);
+  } catch (err) {
+    if (!istBestaetigterDateiFehlt(err)) throw err;
+    // Der 404 kann auch vom Papierkorb-Ordner stammen.
+    const nochDa = await srcAdapter.getMeta(srcId).then(() => true, (e) => {
+      if (istBestaetigterDateiFehlt(e)) return false;
+      throw e;
+    });
+    if (nochDa) throw err;
+  }
+}
+
 async function fuehreAufraeumenAus({ runId, jobId, run, vorschau, istWeg }) {
   const srcAdapter = getAdapter(run.src_backend);
   let geraeumt = 0, fehler = 0, verarbeitet = 0;
@@ -1425,7 +1494,8 @@ async function fuehreAufraeumenAus({ runId, jobId, run, vorschau, istWeg }) {
         continue;
       }
       try {
-        await srcAdapter.moveToTrash(k.src_id, `[Migriert] ${k.postid}.pdf`);
+        await raeumeQuelldatei(srcAdapter, k);
+        await updateItem(runId, k.postid, { geraeumt_at: new Date() });
         geraeumt++;
       } catch (err) {
         fehler++;
@@ -1438,6 +1508,15 @@ async function fuehreAufraeumenAus({ runId, jobId, run, vorschau, istWeg }) {
     if (_abbruchAngefordert || istWeg()) {
       tracker.complete(jobId, { pausiert: true, geraeumt, fehler });
       appLog('INFO', 'storage-migration', `Aufräumen ${runId} angehalten bei ${verarbeitet}/${vorschau.alle.length}`);
+      return;
+    }
+
+    if (fehler > 0) {
+      // Der Schritt bleibt offen, damit sich die liegen gebliebenen Dateien
+      // erneut aufräumen lassen.
+      tracker.fail(jobId, `${geraeumt} Datei(en) aufgeräumt, ${fehler} nicht. Bitte erneut versuchen.`, { geraeumt, fehler });
+      appLog('WARN', 'storage-migration',
+        `Aufräumen von Lauf ${runId} unvollständig: ${geraeumt} Datei(en) nach _trash (${run.src_backend}), ${fehler} Fehler`);
       return;
     }
 

@@ -22,6 +22,9 @@
 import webpush from 'web-push';
 import { query, getClient } from '../db.js';
 import { loadDynamicSettings } from '../config.js';
+import { guardedFetch } from './net-guard.js';
+
+const TIMEOUT_ZUSTELLUNG_MS = 30_000;
 
 // ── Instanzweiter Schalter (_settings.webpush_erlaubt) ─────────────────────
 // Fehlt der Schlüssel, ist Push erlaubt (Standard). Nur ein explizites `false`
@@ -125,7 +128,7 @@ export function pushDienstVon(endpoint) {
 /**
  * Wer würde gerade tatsächlich Push bekommen?
  *
- * Gleiche Bedingungen wie collectTargets(): mindestens ein abonniertes Gerät,
+ * Gleiche Bedingungen wie collectTargets(): voller Lesebereich, mindestens ein abonniertes Gerät,
  * Hauptschalter an und mindestens eine Kategorie an. Bei abgeschaltetem
  * Instanzschalter ist die Liste per Definition leer.
  *
@@ -145,7 +148,7 @@ export async function ermittlePushEmpfaenger() {
     `SELECT COALESCE(NULLIF(btrim(anzeigename), ''), kurzname, anmeldename) AS name,
             webpush_subscriptions AS subs
        FROM postbuch.mensch
-      WHERE loginfaehig = true AND aktiv = true
+      WHERE loginfaehig = true AND aktiv = true AND lesebereich = 'alle'
         AND jsonb_array_length(webpush_subscriptions) > 0
         AND notification_push = true
         AND (${katSpalten})
@@ -270,6 +273,23 @@ async function collectTargets(category, { onlyUsername } = {}) {
 }
 
 /**
+ * Stellt eine verschlüsselte Nachricht zu. Der Endpunkt stammt vom Browser,
+ * deshalb läuft die Verbindung über net-guard: nur öffentliche Ziele.
+ */
+async function stelleZu(sub, payloadStr) {
+  const { endpoint, method, headers, body } = webpush.generateRequestDetails(sub, payloadStr);
+  // Content-Length setzt fetch selbst.
+  const { 'Content-Length': _laenge, ...kopf } = headers;
+  const { response } = await guardedFetch(
+    endpoint, { method, headers: kopf, body }, { timeoutMs: TIMEOUT_ZUSTELLUNG_MS },
+  );
+  await response.body?.cancel?.().catch(() => {});
+  if (response.status < 200 || response.status > 299) {
+    throw Object.assign(new Error(`Push-Dienst antwortet mit ${response.status}`), { statusCode: response.status });
+  }
+}
+
+/**
  * Sendet eine Push-Benachrichtigung an alle Benutzer mit aktiver Subscription,
  * die zusätzlich die angegebene Kategorie aktiviert haben.
  *
@@ -303,7 +323,7 @@ export async function sendPushToAllUsers(payload, opts = {}) {
     await Promise.allSettled(
       target.subs.map(async (sub) => {
         try {
-          await webpush.sendNotification(sub, payloadStr);
+          await stelleZu(sub, payloadStr);
           sent++;
         } catch (err) {
           if (err.statusCode === 410 || err.statusCode === 404) {

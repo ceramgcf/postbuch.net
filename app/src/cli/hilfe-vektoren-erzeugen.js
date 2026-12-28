@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * cli/hilfe-vektoren-erzeugen.js — erzeugt app/hilfe-vektoren.json, die mit
- * dem Release ausgelieferten Hilfevektoren des eingebauten Embedding-Dienstes
- * (siehe lib/hilfe-vektoren.js).
+ * cli/hilfe-vektoren-erzeugen.js — erzeugt die mit dem Release ausgelieferten
+ * Hilfevektoren des eingebauten Embedding-Dienstes (siehe lib/hilfe-vektoren.js):
+ * ohne Argument app/hilfe-vektoren.json (Arctic), mit `voyage-4-nano`
+ * app/hilfe-vektoren-voyage.json.
  *
  * Zerlegt die im Image liegende Anwenderhilfe genau wie help-corpus.js und
  * bettet jeden Abschnitt direkt beim Dienst ein; Datenbank und Einstellungen
@@ -14,16 +15,25 @@
  *   docker compose exec -T app node src/cli/hilfe-vektoren-erzeugen.js \
  *     < app/hilfe-vektoren.json > /tmp/hilfe-vektoren.json \
  *     && mv /tmp/hilfe-vektoren.json app/hilfe-vektoren.json
+ *   docker compose exec -T app node src/cli/hilfe-vektoren-erzeugen.js voyage-4-nano \
+ *     < app/hilfe-vektoren-voyage.json > /tmp/hilfe-vektoren.json \
+ *     && mv /tmp/hilfe-vektoren.json app/hilfe-vektoren-voyage.json
  *
  * EMBEDDING_URL überschreibt die Adresse des Dienstes (Standard wie im Stack).
  */
 
 import { loadHelpSource } from '../service/help-corpus.js';
 import { EINGEBAUTES_EMBEDDING, mitVorsilbe, signatureOf } from '../lib/embedding.js';
+import { eingebautesModell } from '../lib/embedding-eingebaut.js';
 import { dekodiereVektor, kodiereVektor, vektorDatei } from '../lib/hilfe-vektoren.js';
 
 const URL_DIENST = (process.env.EMBEDDING_URL || 'http://embedding:8080/v1').replace(/\/+$/, '');
 const BLOCK = 16;
+const cfg = process.argv[2] ? eingebautesModell(process.argv[2]) : EINGEBAUTES_EMBEDDING;
+if (!cfg) {
+  process.stderr.write(`Unbekanntes Modell: ${process.argv[2]}\n`);
+  process.exit(2);
+}
 
 async function stdinLesen() {
   if (process.stdin.isTTY) return '';
@@ -36,21 +46,20 @@ async function einbetten(texte) {
   const antwort = await fetch(`${URL_DIENST}/embeddings`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: EINGEBAUTES_EMBEDDING.model, input: texte }),
+    body: JSON.stringify({ model: cfg.model, input: texte }),
   });
   const text = await antwort.text();
   if (!antwort.ok) throw new Error(`Embedding-Dienst ${antwort.status}: ${text.slice(0, 300)}`);
   const daten = JSON.parse(text).data;
   if (!Array.isArray(daten) || daten.length !== texte.length) throw new Error('Unerwartete Antwort des Embedding-Dienstes.');
   return daten.map((d) => {
-    if (!Array.isArray(d.embedding) || d.embedding.length !== EINGEBAUTES_EMBEDDING.dim) {
-      throw new Error(`Vektor mit ${d.embedding?.length} statt ${EINGEBAUTES_EMBEDDING.dim} Werten.`);
+    if (!Array.isArray(d.embedding) || d.embedding.length !== cfg.dim) {
+      throw new Error(`Vektor mit ${d.embedding?.length} statt ${cfg.dim} Werten.`);
     }
     return d.embedding;
   });
 }
 
-const cfg = EINGEBAUTES_EMBEDDING;
 const signatur = signatureOf(cfg);
 const roh = (await stdinLesen()).trim();
 const alt = roh ? JSON.parse(roh) : null;

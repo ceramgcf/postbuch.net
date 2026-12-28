@@ -25,6 +25,11 @@ const pool = new Pool({
   options: '-c TimeZone=Europe/Berlin',
 });
 
+// Bricht eine ruhende Verbindung ab (Neustart der Datenbank), meldet der Pool das
+// hier; ohne Handler beendet Node den ganzen Prozess. Die nächste Abfrage baut
+// eine neue Verbindung auf.
+pool.on('error', (err) => console.warn('[db] Ruhende Verbindung verloren:', err.message));
+
 export const query = (text, params) => pool.query(text, params);
 
 export const getClient = () => pool.connect();

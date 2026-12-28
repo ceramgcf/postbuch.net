@@ -66,6 +66,7 @@ TEST_OUTDIR = "/test-scans"
 APP_URL = os.environ.get("APP_URL", "")
 
 SESSION_IDLE_SECONDS = 60  # Sekunden Inaktivität bis Auto-Finish
+PDF_VERSUCHE = 3  # danach werden die Einzelseiten der Session gesichert
 
 # SANE_DEBUG_AIRSCAN=20 gibt HTTP-Request/Response zum Scanner aus — tief genug,
 # um zu unterscheiden ob der Fehler vom Scanner kommt oder von sane-airscan selbst.
@@ -264,9 +265,31 @@ def _seiten_pfad(tmpdir: str, basisname: str, mode: str) -> str:
     return os.path.join(tmpdir, f"{basisname}.{ext}")
 
 
-def _new_outfile(prefix: str) -> str:
+# Kennung eines Ersetzen-Scans. Die App vergibt sie und erkennt den Scan an ihr
+# im Dateinamen wieder (app/src/service/replace-registry.js).
+_ERSETZEN_RE = re.compile(r"^[0-9a-f]{16}$")
+
+_namen_lock = threading.Lock()
+_letzte_namen: list = []
+
+
+def _ersetzen_kennung() -> str:
+    wert = (request.args.get("ersetzen") or "").strip().lower()
+    return wert if _ERSETZEN_RE.match(wert) else ""
+
+
+def _new_outfile(prefix: str, ersetzen: str = "") -> str:
+    """Eindeutiger Zielpfad. Fällt ein zweiter Scan in dieselbe Sekunde,
+    bekommt er eine laufende Nummer."""
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    return os.path.join(OUTDIR, f"{prefix}_{ts}.pdf")
+    stamm = f"{prefix}_{ts}" + (f"_ers-{ersetzen}" if ersetzen else "")
+    with _namen_lock:
+        name, nr = f"{stamm}.pdf", 2
+        while name in _letzte_namen or os.path.exists(os.path.join(OUTDIR, name)):
+            name, nr = f"{stamm}_{nr}.pdf", nr + 1
+        _letzte_namen.append(name)
+        del _letzte_namen[:-50]
+    return os.path.join(OUTDIR, name)
 
 
 def _new_batch_outfile(prefix: str, ts: str, seq: int) -> str:
@@ -283,7 +306,15 @@ def _build_pdf(pages: list, outfile: str, dpi: str = ""):
     # JPEG trägt die Dichte selbst; dort würde eine Vorgabe die Angabe des
     # Geräts überschreiben, deshalb nur für PNM.
     extra = ["--imgsize", f"{dpi}dpi"] if dpi and pages and pages[0].endswith(".pnm") else []
-    subprocess.run(["img2pdf"] + extra + pages + ["-o", outfile], check=True)
+    # Erst unter einem Namen schreiben, den der Cleaner nicht aufgreift, dann
+    # umbenennen: so sieht er nie eine halb geschriebene Datei.
+    teil = os.path.join(os.path.dirname(outfile), f".{os.path.basename(outfile)}.part")
+    try:
+        subprocess.run(["img2pdf"] + extra + pages + ["-o", teil], check=True)
+        os.replace(teil, outfile)
+    finally:
+        if os.path.exists(teil):
+            os.remove(teil)
 
 
 def _cleanup(path: str):
@@ -323,6 +354,34 @@ def _check_adf() -> tuple:
         return True, ""  # optimistisch weitermachen
 
 
+# Der Einzug gilt als hängengeblieben, wenn so lange keine neue Seite kommt.
+# Ein langer Stapel darf dagegen beliebig viele Seiten nacheinander liefern.
+ADF_STILLSTAND_SEKUNDEN = 180
+
+
+def _scanimage_adf(cmd: list, tmpdir: str, ext: str) -> tuple:
+    """Führt den Einzugslauf aus. Gibt (returncode, stderr) zurück;
+    returncode None = wegen Stillstands beendet."""
+    with tempfile.TemporaryFile(mode="w+", errors="replace") as protokoll:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=protokoll, env=_scan_env())
+        anzahl, zuletzt, code = 0, time.monotonic(), None
+        while True:
+            try:
+                code = proc.wait(timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            jetzt = len(glob.glob(f"{tmpdir}/page*.{ext}"))
+            if jetzt != anzahl:
+                anzahl, zuletzt = jetzt, time.monotonic()
+            elif time.monotonic() - zuletzt > ADF_STILLSTAND_SEKUNDEN:
+                proc.kill()
+                proc.wait()
+                break
+        protokoll.seek(0)
+        return code, protokoll.read()
+
+
 def _run_adf(tmpdir: str, dpi: str, mode: str, duplex: bool, keep_partial: bool = False) -> tuple:
     """ADF-Batch-Scan. Gibt (seiten: list, stderr: str) zurück.
 
@@ -347,15 +406,17 @@ def _run_adf(tmpdir: str, dpi: str, mode: str, duplex: bool, keep_partial: bool 
         f"--batch={tmpdir}/page%04d.{ext}",
         "--batch-count=-1",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env=_scan_env())
+    code, stderr = _scanimage_adf(cmd, tmpdir, ext)
     # Returncode 7 = ADF leer → normales Ende
-    if result.returncode not in (0, 7):
+    if code not in (0, 7):
         print(f"[SCAN FAIL] ADF cmd: {' '.join(cmd)}")
-        print(f"[SCAN FAIL] stderr:\n{result.stderr}")
+        print(f"[SCAN FAIL] stderr:\n{stderr}")
+        if code is None:
+            stderr = f"Der Einzug hat {ADF_STILLSTAND_SEKUNDEN} Sekunden lang keine Seite geliefert.\n{stderr}"
         if keep_partial:
-            pages = sorted(glob.glob(f"{tmpdir}/page*.{ext}"))
-            return pages, result.stderr
-        return [], result.stderr
+            pages = sorted(p for p in glob.glob(f"{tmpdir}/page*.{ext}") if os.path.getsize(p) > 0)
+            return pages, stderr or f"scanimage endete mit Code {code}"
+        return [], stderr
     pages = sorted(glob.glob(f"{tmpdir}/page*.{ext}"))
     return pages, ""
 
@@ -385,7 +446,11 @@ def _scan_flatbed_page(outjpg: str, dpi: str, mode: str, width_mm: str, height_m
         "-y", height_mm,
         f"--output-file={outjpg}",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=_scan_env())
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=90, env=_scan_env())
+    except subprocess.TimeoutExpired:
+        print(f"[SCAN FAIL] flatbed timeout: {' '.join(cmd)}")
+        return False, "Der Scanner hat 90 Sekunden lang nicht geantwortet."
     if result.returncode != 0:
         print(f"[SCAN FAIL] flatbed cmd: {' '.join(cmd)}")
         print(f"[SCAN FAIL] stderr:\n{result.stderr}")
@@ -420,18 +485,34 @@ def _finalize_session(reason: str = "manual"):
     pages  = _session.get("pages", [])
     tmpdir = _session.get("tmpdir", "")
     dpi    = _session.get("dpi", "300")
-    try:
-        if pages:
-            outfile = _new_outfile("flatbed_multi")
+    if pages:
+        try:
+            outfile = _new_outfile("flatbed_multi", _session.get("ersetzen", ""))
             _build_pdf(pages, outfile, dpi)
             print(f"[SESSION] {reason} → {outfile} ({len(pages)} Seiten)")
-        else:
-            print(f"[SESSION] {reason} — keine Seiten, kein PDF")
-    except Exception as exc:
-        print(f"[SESSION] PDF-Fehler: {exc}")
-    finally:
-        _cleanup(tmpdir)
-        _session.clear()
+        except Exception as exc:
+            print(f"[SESSION] PDF-Fehler: {exc}")
+            _session["pdf_fehler"] = _session.get("pdf_fehler", 0) + 1
+            if _session["pdf_fehler"] < PDF_VERSUCHE:
+                _session["timer"] = _arm_timer()
+                return
+            _sichere_seiten(pages)
+    else:
+        print(f"[SESSION] {reason} – keine Seiten, kein PDF")
+    _cleanup(tmpdir)
+    _session.clear()
+
+
+def _sichere_seiten(pages: list):
+    """Legt die Einzelseiten ab, wenn sich daraus kein PDF bauen lässt."""
+    ziel = os.path.join(OUTDIR, "fehler", "flatbed_multi_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S"))
+    try:
+        os.makedirs(ziel, exist_ok=True)
+        for seite in pages:
+            shutil.copy2(seite, ziel)
+        print(f"[SESSION] Einzelseiten gesichert: {ziel}")
+    except OSError as exc:
+        print(f"[SESSION] Einzelseiten nicht sicherbar: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +533,7 @@ def scan_adf_simplex():
         pages, err = _run_adf(tmpdir, dpi, mode, duplex=False)
         if not pages:
             return jsonify({"status": "error", "msg": "Keine Seiten gescannt", "stderr": err}), 500
-        outfile = _new_outfile("adf_simplex")
+        outfile = _new_outfile("adf_simplex", _ersetzen_kennung())
         _build_pdf(pages, outfile, dpi)
         return jsonify({"status": "ok", "file": os.path.basename(outfile), "pages": len(pages)})
     finally:
@@ -473,7 +554,7 @@ def scan_adf_duplex():
         pages, err = _run_adf(tmpdir, dpi, mode, duplex=True)
         if not pages:
             return jsonify({"status": "error", "msg": "Keine Seiten gescannt", "stderr": err}), 500
-        outfile = _new_outfile("adf_duplex")
+        outfile = _new_outfile("adf_duplex", _ersetzen_kennung())
         _build_pdf(pages, outfile, dpi)
         return jsonify({"status": "ok", "file": os.path.basename(outfile), "pages": len(pages)})
     finally:
@@ -561,14 +642,10 @@ def _scan_adf_stapel(duplex: bool):
         prefix = "adf_duplex_batch" if duplex else "adf_simplex_batch"
         n = len(blaetter)
 
-        # Erst unter einem Namen schreiben, den der Cleaner nicht aufgreift,
-        # dann umbenennen: so sieht er nie eine halb geschriebene Datei.
         files = []
         for seq, blatt in enumerate(blaetter, start=1):
             name = f"{prefix}_stapel-{stapel_id}_{seq:03d}v{n:03d}.pdf"
-            teil = os.path.join(OUTDIR, f".{name}.part")
-            _build_pdf(blatt, teil, dpi)
-            os.replace(teil, os.path.join(OUTDIR, name))
+            _build_pdf(blatt, os.path.join(OUTDIR, name), dpi)
             files.append(name)
 
         resp = {"status": "ok", "stapel": stapel_id, "files": files, "sheets": n, "pages": len(pages)}
@@ -624,7 +701,7 @@ def scan_flatbed_single():
         ok, err = _scan_flatbed_page(seite, dpi, mode, w, h)
         if not ok:
             return jsonify({"status": "error", "stderr": err}), 500
-        outfile = _new_outfile(f"flatbed_{size}")
+        outfile = _new_outfile(f"flatbed_{size}", _ersetzen_kennung())
         _build_pdf([seite], outfile, dpi)
         return jsonify({"status": "ok", "file": os.path.basename(outfile)})
     finally:
@@ -696,6 +773,7 @@ def session_start():
         _session["dpi"]    = dpi
         _session["mode"]   = mode
         _session["size"]   = size
+        _session["ersetzen"] = _ersetzen_kennung()
         _session["timer"]  = _arm_timer()
 
     return jsonify({"status": "ok", "pages": 1})
@@ -742,19 +820,23 @@ def session_finish():
         pages  = list(_session["pages"])
         tmpdir = _session["tmpdir"]
         dpi    = _session.get("dpi", "300")
+        if not pages:
+            _session.clear()
+            _cleanup(tmpdir)
+            return jsonify({"status": "error", "msg": "Session enthält keine Seiten"}), 400
+
+        outfile = _new_outfile("flatbed_multi", _ersetzen_kennung() or _session.get("ersetzen", ""))
+        try:
+            _build_pdf(pages, outfile, dpi)
+        except Exception as exc:
+            # Seiten und Session bleiben; der Timer versucht es sonst selbst noch einmal.
+            print(f"[SCAN FAIL] PDF-Erstellung (Flachbett-Session): {exc}")
+            _session["timer"] = _arm_timer()
+            return jsonify({
+                "status": "error",
+                "error": "Das PDF konnte nicht erstellt werden. Die eingelesenen Seiten sind noch da, bitte erneut abschließen.",
+            }), 500
         _session.clear()
-
-    if not pages:
-        _cleanup(tmpdir)
-        return jsonify({"status": "error", "msg": "Session enthält keine Seiten"}), 400
-
-    outfile = _new_outfile("flatbed_multi")
-    try:
-        _build_pdf(pages, outfile, dpi)
-    except Exception as exc:
-        print(f"[SCAN FAIL] PDF-Erstellung (Flachbett-Session): {exc}")
-        _cleanup(tmpdir)
-        return jsonify({"status": "error", "msg": "PDF konnte nicht erstellt werden"}), 500
 
     _cleanup(tmpdir)
     return jsonify({"status": "ok", "file": os.path.basename(outfile), "pages": len(pages)})
@@ -829,6 +911,7 @@ def session_scan():
             _session["dpi"]    = dpi
             _session["mode"]   = mode
             _session["size"]   = size
+            _session["ersetzen"] = _ersetzen_kennung()
             _session["timer"]  = _arm_timer()
 
         return jsonify({"status": "ok", "action": "started", "pages": 1})

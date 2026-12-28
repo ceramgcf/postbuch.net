@@ -32,7 +32,8 @@ import { appLog } from '../../app-log.js';
 import { holeFeed, feedQuelleFingerprint } from '../postbuch-feed.js';
 import { validiereEmpfehlungen, EMPFEHLUNGEN_PFAD, EMBEDDING_KLASSE } from './empfehlungen-feed.js';
 import { MODEL_CLASSES, aktiveModellklassen } from './model-classes.js';
-import { EINGEBAUT_ID } from './registry.js';
+import { EINGEBAUT_ID, listProviders, modellAnzeigename } from './registry.js';
+import { wirktLokal } from '../cloudfrei.js';
 import {
   EMBEDDING_DEFAULT, embeddingConfig, embeddingSlot, probeEmbeddingDimension, signatureOf,
 } from '../embedding.js';
@@ -162,6 +163,33 @@ export async function holeEmpfehlungen() {
   }
 }
 
+/**
+ * Läuft das gewählte Embedding-Modell im eigenen Stack oder Netz? Dann gibt es
+ * nichts zu empfehlen: ein Wechsel würde nur den Vektorbestand entwerten.
+ */
+export function embeddingLaeuftLokal(settings) {
+  const { providerId, model } = embeddingConfig(settings);
+  if (!model) return false;
+  const p = listProviders(settings).find((x) => x.id === providerId);
+  return p?.typ === 'openai-compatible' && wirktLokal(p.baseUrl);
+}
+
+/**
+ * Bericht des eingebauten Dienstes für die Embedding-Empfehlung. Die
+ * Statusprüfung fragt ihn nicht ab, solange er nicht gewählt ist (`ruhend`).
+ * Läuft er trotzdem, ist er installiert und geht einem Cloud-Modell vor.
+ */
+export function mitLaufendemDienst(berichte, { laeuft, modelle }) {
+  const b = berichte[EINGEBAUT_ID];
+  if (!b?.ruhend || !laeuft) return berichte;
+  return {
+    ...berichte,
+    [EINGEBAUT_ID]: {
+      ...b, working: true, ruhend: false, embeddingModels: modelle.map((m) => ({ id: m.model })),
+    },
+  };
+}
+
 // ── Rangauflösung ────────────────────────────────────────────────────────────
 
 /**
@@ -264,6 +292,10 @@ export async function aufloesen({ fresh = false } = {}) {
   }
   const berichte = health.providers || {};
   const feedKlassen = cache.klassen || {};
+  const lokalesEmbedding = embeddingLaeuftLokal(settings);
+  const embeddingBerichte = !lokalesEmbedding && berichte[EINGEBAUT_ID]?.ruhend
+    ? mitLaufendemDienst(berichte, await modellZustaende())
+    : berichte;
 
   // Nur Klassen der aktuellen Modellwahl: „Alle übernehmen" soll keine
   // ausgeblendeten Stufen umstellen.
@@ -275,14 +307,20 @@ export async function aufloesen({ fresh = false } = {}) {
     const aktuellRoh = istEmbedding
       ? embeddingConfig(settings)
       : resolveModelConfig(settings[cls.settingKey], cls.provider, cls.model);
-    const aktuell = { providerId: aktuellRoh.providerId, model: aktuellRoh.model };
+    const aktuell = {
+      providerId: aktuellRoh.providerId,
+      model: aktuellRoh.model,
+      // Die lokale KI heißt intern immer gleich, angezeigt wird ihr echtes Modell.
+      anzeige: modellAnzeigename(aktuellRoh.model, settings, aktuellRoh.providerId),
+    };
     const kandidaten = (feedKlassen[cls.key] || []).map((k) => {
-      const { status, grund, providerId } = bewerte(k, berichte, { embedding: istEmbedding });
+      const { status, grund, providerId } = bewerte(k, istEmbedding ? embeddingBerichte : berichte, { embedding: istEmbedding });
       return {
         rang: k.rang,
         providerId: providerId || k.providerId || null,
         providerTyp: k.providerTyp,
         model: k.model,
+        anzeige: modellAnzeigename(k.model, settings, providerId || k.providerId),
         label: k.label,
         notiz: k.notiz,
         preisIn: k.preisIn,
@@ -295,7 +333,8 @@ export async function aufloesen({ fresh = false } = {}) {
         grund,
       };
     });
-    const gewaehlt = kandidaten.find((k) => k.status === 'ok') || null;
+    const lokalAktiv = istEmbedding && lokalesEmbedding;
+    const gewaehlt = lokalAktiv ? null : (kandidaten.find((k) => k.status === 'ok') || null);
     return {
       key: cls.key,
       label: cls.label,
@@ -308,6 +347,8 @@ export async function aufloesen({ fresh = false } = {}) {
       // Ist überhaupt ein Modell gesetzt? Nur beim Embedding kann das `false`
       // sein — die Modellklassen haben eine Werkseinstellung.
       gesetzt: !!aktuell.model,
+      // Lokales Embedding-Modell in Nutzung ⇒ bewusst keine Empfehlung.
+      lokalAktiv,
       gewaehlt,
       // Schon gesetzt? Dann ist „Übernehmen" ein No-Op und das UI sagt es.
       bereitsAktiv: !!(gewaehlt && gewaehlt.providerId === aktuell.providerId && gewaehlt.model === aktuell.model),
@@ -503,6 +544,11 @@ export async function anwenden(klassenKeys, { auto = false, von = 'admin' } = {}
       continue;
     }
 
+    if (kl.lokalAktiv) {
+      uebersprungen.push({ key: kl.key, grund: 'Das lokale Embedding-Modell bleibt in Nutzung.', bereitsAktiv: true });
+      continue;
+    }
+
     let ziel = kl.gewaehlt;
     if (!ziel && !auto) {
       // Manuell darf ein 'nicht_verifizierbar'-Kandidat übernommen werden —
@@ -575,7 +621,7 @@ export async function anwenden(klassenKeys, { auto = false, von = 'admin' } = {}
       key: kl.key,
       label: kl.label,
       vorher: kl.aktuell,
-      nachher: { providerId: ziel.providerId, model: ziel.model },
+      nachher: { providerId: ziel.providerId, model: ziel.model, anzeige: ziel.anzeige },
       status: ziel.status,
       preis: preisErgebnis,
     });
@@ -590,7 +636,7 @@ export async function anwenden(klassenKeys, { auto = false, von = 'admin' } = {}
   if (embeddingGesetzt) embeddingWechselNachziehen();
 
   if (angewendet.length) {
-    const zeilen = angewendet.map((a) => `${a.label}: ${a.vorher.model} → ${a.nachher.model} (${a.nachher.providerId})`);
+    const zeilen = angewendet.map((a) => `${a.label}: ${a.vorher.anzeige ?? a.vorher.model} → ${a.nachher.anzeige ?? a.nachher.model} (${a.nachher.providerId})`);
     await appLog('INFO', 'llm-empfehlungen',
       `${angewendet.length} Modellempfehlung(en) übernommen${auto ? ' (automatisch)' : ''}`,
       { details: `${zeilen.join('\n')}\nAusgelöst von: ${von}` });
@@ -652,7 +698,7 @@ async function meldeAnDiscord(angewendet) {
     const konfiguriert = !!((settings.discord_bot_token && settings.discord_channel_id) || settings.discord_webhook_url);
     if (!konfiguriert) return;
     const { sendMessage } = await import('../discord.js');
-    const zeilen = angewendet.map((a) => `• **${a.label}**: \`${a.vorher.model}\` → \`${a.nachher.model}\``);
+    const zeilen = angewendet.map((a) => `• **${a.label}**: \`${a.vorher.anzeige ?? a.vorher.model}\` → \`${a.nachher.anzeige ?? a.nachher.model}\``);
     await sendMessage(
       `🤖 **Modellempfehlungen automatisch übernommen**\n${zeilen.join('\n')}\n`
       + '_Kuratierte Empfehlung des Postbuch-Entwicklerteams. Nutzung auf eigenes Risiko; rückgängig unter Einstellungen → KI._',

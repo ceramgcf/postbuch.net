@@ -120,9 +120,9 @@ Erstattungssatz.
 > Anzeigename bis auf Groß-/Kleinschreibung, Akzente und Leerzeichen eindeutig
 > passt. Einen anderen Namen der KI verwirft es und setzt das Dokument auf
 > „Review nötig". Du musst dann zunächst die behandelte Person (`Patient`) per
-> Hand in der Auswahlliste im Block "Arztrechnung" wählen. Auch dann wird noch
-> keine automatische Zuordnung zu einer Abrechnungsperiode vorgenommen.
-> Deshalb wählst du danach die offene Sammelperiode. Nur Perioden im Status
+> Hand in der Auswahlliste im Block "Arztrechnung" wählen. postbuch.net ordnet
+> die Rechnung dann der höchsten Sammelperiode dieser Person zu; gibt es keine,
+> bleibt das Feld AP leer. Nur Perioden im Status
 > `SAMMELT` sind wählbar; solange die Periode offen ist, kannst du die
 > Zuordnung auch wieder lösen. Eine Periode gibt es nur für Menschen und Tiere,
 > die beim jeweiligen Kostenträger versichert sind; Rechnungen
@@ -138,7 +138,18 @@ der Einreichung fallen, dass jemand sie weggeräumt hat. Wer sie wirklich aus de
 Periode nehmen will, **setzt das Feld AP auf leer** – solange die Periode
 `SAMMELT` ist, geht das jederzeit.
 
-**Rechnung erneut einreichen.** Ist eine Rechnung beim Kostenträger nicht
+#### Behandelte Person ändern
+
+Wählst du bei einer Rechnung eine andere
+behandelte Person, verlässt die Rechnung die Perioden der bisherigen Person und
+kommt in die höchste `SAMMELT`-Periode der neuen, getrennt nach PKV und
+Beihilfe. Gesperrt ist der Wechsel, solange die Rechnung auf einem
+Erstattungsbescheid steht, in einer Periode liegt, die nicht mehr `SAMMELT`
+ist, oder für die Periode gerade eine Abrechnung läuft.
+
+#### Rechnung erneut einreichen
+
+Ist eine Rechnung beim Kostenträger nicht
 angekommen, steht sie in einer `EINGEREICHT`-Periode, ohne dass ein Bescheid sie
 je abrechnet. Neben ihrem Feld AP liegt dann
 ![Rückgängig-Symbol](icons/undo-2.svg) **Erneut einreichen**: Die Rechnung
@@ -372,8 +383,9 @@ Dokumente:
    [Kostenträger-Profile](ki-provider.md#kostenträger-profile).
 2. **Zuordnen.** Jede Position wird gegen die **eingereichten** Rechnungen –
    also solche, die in einer `EINGEREICHT`-Periode stehen – gematcht: gleiche
-   Person, Rechnungsbetrag auf den Cent genau, noch nicht vergeben. Gibt es
-   mehrere Kandidaten, entscheidet die Nähe des Rechnungsdatums zum Bezugsdatum.
+   Person, Rechnungsbetrag auf den Cent genau, noch nicht vergeben,
+   Rechnungsdatum nicht nach dem Bescheiddatum. Gibt es mehrere Kandidaten,
+   entscheidet die Nähe des Rechnungsdatums zum Bezugsdatum.
    Liefert das kein eindeutiges Ergebnis – Bezugsdatum fehlt, ein Kandidat hat
    kein Rechnungsdatum, oder mehrere liegen gleich nah – greift als letzte
    Instanz die Reihenfolge der Erfassung (älteste Rechnung zuerst). Gelingt das
@@ -751,6 +763,12 @@ Perioden, die aus einer
 stammen, zeigen zusätzlich ihre Herkunft an. Beim Zusammenführen, beim Löschen
 der höchsten Sammelperiode und beim Nullen der Zuordnung entfällt diese
 Herkunftsangabe.
+
+An die Periode angeheftete Dokumente ziehen beim Zusammenführen und beim Löschen
+der höchsten Sammelperiode mit um. **Zuordnung nullen** ist gesperrt, solange
+noch Dokumente angeheftet sind. Beim Rückgängigmachen kehren Rechnungen,
+angeheftete Dokumente und Erstattungssatz zurück; was inzwischen eingereicht
+wurde, bleibt dort.
 
 Die Dialoge erklären jeweils, was mit den enthaltenen Rechnungen passiert, und
 die kritischen Schritte sind rückgängig zu machen. Perioden werden **nie**
