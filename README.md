@@ -286,6 +286,8 @@ Damit du weißt, worauf du dich einlässt:
   [Issue](https://github.com/ceramgcf/postbuch.net/issues) willkommen, Fragen
   und Ideen in den
   [Discussions](https://github.com/ceramgcf/postbuch.net/discussions).
+- **Hinter postbuch.net steckt eine einzelne Person:** Informatiker, Beamter und
+  selbst täglicher Nutzer. [Mehr über mich](https://github.com/ceramgcf)
 
 Weitere Hinweise:
 
